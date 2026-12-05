@@ -100,17 +100,6 @@ func New(opts Options) *Agent {
 // Serve reads Frames from conn and answers them until the connection ends. It returns the first
 // fatal read error (io.EOF when the peer closed cleanly) after every in-flight handler has finished.
 func (a *Agent) Serve(conn *wire.Conn) error {
-	// Close the connection when a shutdown is requested, so a blocked Read returns and Serve ends.
-	// The watcher also stops when Serve returns (serveDone), so it never leaks.
-	serveDone := make(chan struct{})
-	defer close(serveDone)
-	go func() {
-		select {
-		case <-a.shutdown:
-			_ = conn.Close()
-		case <-serveDone:
-		}
-	}()
 	sem := make(chan struct{}, maxInFlight)
 	var wg sync.WaitGroup
 	var (
@@ -156,15 +145,14 @@ func (a *Agent) Serve(conn *wire.Conn) error {
 					setErr(err)
 				}
 			}
+			// After a Shutdown reply is flushed, close the connection so the blocked Read ends. Doing it
+			// HERE (after Write) lets the host's Shutdown() receive its ack before the socket closes.
+			select {
+			case <-a.shutdown:
+				_ = conn.Close()
+			default:
+			}
 		}(f)
-
-		// A Shutdown op was handled: stop reading so Serve returns and Run can exit cleanly.
-		select {
-		case <-a.shutdown:
-			wg.Wait()
-			return nil
-		default:
-		}
 	}
 }
 
