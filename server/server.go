@@ -17,6 +17,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 
 	agentkitpb "github.com/easydev-org/agentkit/protocol/gen"
 	"github.com/easydev-org/agentkit/wire"
@@ -100,6 +101,14 @@ func New(opts Options) *Agent {
 // Serve reads Frames from conn and answers them until the connection ends. It returns the first
 // fatal read error (io.EOF when the peer closed cleanly) after every in-flight handler has finished.
 func (a *Agent) Serve(conn *wire.Conn) error {
+	// Close the connection when a shutdown is requested, so a blocked Read returns and Serve ends.
+	go func() {
+		select {
+		case <-a.shutdown:
+			_ = conn.Close()
+		case <-time.After(24 * time.Hour): // no-op guard; goroutine ends with the process otherwise
+		}
+	}()
 	sem := make(chan struct{}, maxInFlight)
 	var wg sync.WaitGroup
 	var (
