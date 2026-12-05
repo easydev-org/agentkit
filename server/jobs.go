@@ -30,6 +30,8 @@ type job struct {
 	started time.Time
 	path    string // the output file
 
+	cap *capWriter // owns the file writes; its truncated flag is authoritative
+
 	mu    sync.Mutex
 	state string // "running" | "exited" | "killed"
 	exit  int
@@ -59,11 +61,13 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	// a PATH, and then every bare tool name is "not found".
 	cmd.Env = shellEnv()
 
-	f, err := os.CreateTemp("", "agentkit-job-*")
+	f, err := os.CreateTemp(a.outDir, "agentkit-job-*")
 	if err != nil {
 		return errFrame(id, "bad_body", "creating the output file: "+err.Error())
 	}
-	cmd.Stdout, cmd.Stderr = f, f
+	// A job's stdout+stderr go through a capping writer, so a runaway command cannot fill the disk.
+	cw := &capWriter{f: f, limit: a.maxBytes}
+	cmd.Stdout, cmd.Stderr = cw, cw
 	isolate(cmd) // its own process group, so a kill takes the whole tree
 
 	if err := cmd.Start(); err != nil {
@@ -75,8 +79,9 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	j := &job{
 		id: idString(id), name: b.GetName(), command: command,
 		pid: cmd.Process.Pid, started: time.Now(), path: f.Name(),
-		state: "running", done: make(chan struct{}),
+		state: "running", done: make(chan struct{}), cap: cw,
 	}
+	a.evictOldFinished()
 	a.mu.Lock()
 	a.jobs[j.id] = j
 	a.mu.Unlock()
@@ -92,6 +97,7 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 		j.ended = time.Now()
 		j.mu.Unlock()
 		close(j.done)
+		a.evictOldFinished()
 	}()
 
 	if b.GetTimeoutMs() > 0 {
@@ -161,6 +167,9 @@ func (j *job) info(since int64, withOutput bool) *agentkitpb.JobInfo {
 		JobId: j.id, Name: j.name, Command: j.command, State: st, Exit: int32(code),
 		StartedUnix: j.started.Unix(), Pid: int64(pid),
 	}
+	if j.cap != nil {
+		info.Truncated = j.cap.truncated
+	}
 	if !ended.IsZero() {
 		info.EndedUnix = ended.Unix()
 	}
@@ -180,7 +189,7 @@ func (j *job) info(since int64, withOutput bool) *agentkitpb.JobInfo {
 			if _, e := f.Seek(since, io.SeekStart); e == nil {
 				b, _ := io.ReadAll(io.LimitReader(f, maxJobReply))
 				info.Output = string(b)
-				info.Truncated = info.OutputBytes-since > int64(len(b))
+				info.Truncated = info.Truncated || info.OutputBytes-since > int64(len(b))
 			}
 		}
 	}

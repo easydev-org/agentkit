@@ -36,12 +36,24 @@ const maxInFlight = 64
 type Options struct {
 	Token string // shared secret checked against every Request.auth; "" disables the check
 	Root  string // working directory for relative cwd/paths; "" => the process working directory
+
+	// OutputDir is where job output files live; "" => os.TempDir().
+	OutputDir string
+	// MaxOutputBytes caps one job's captured output (excess is discarded, the job is marked
+	// truncated); 0 => 32 MiB.
+	MaxOutputBytes int64
+	// MaxJobs is how many FINISHED jobs are remembered; older ones are evicted (file removed);
+	// 0 => 100.
+	MaxJobs int
 }
 
 // Agent is one connection's server state: open jobs and open file streams.
 type Agent struct {
-	token string
-	root  string
+	token    string
+	root     string
+	outDir   string
+	maxBytes int64
+	maxJobs  int
 
 	mu      sync.Mutex
 	jobs    map[string]*job
@@ -55,11 +67,22 @@ func New(opts Options) *Agent {
 	if root == "" {
 		root, _ = os.Getwd()
 	}
+	maxBytes := opts.MaxOutputBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultOutputBytes
+	}
+	maxJobs := opts.MaxJobs
+	if maxJobs <= 0 {
+		maxJobs = defaultMaxJobs
+	}
 	return &Agent{
-		token:   opts.Token,
-		root:    root,
-		jobs:    map[string]*job{},
-		streams: map[uint32]*stream{},
+		token:    opts.Token,
+		root:     root,
+		outDir:   opts.OutputDir,
+		maxBytes: maxBytes,
+		maxJobs:  maxJobs,
+		jobs:     map[string]*job{},
+		streams:  map[uint32]*stream{},
 	}
 }
 

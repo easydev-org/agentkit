@@ -16,9 +16,16 @@ It is a library, not a product. Two packages are the whole thing:
 
 ## The model (and why it is shaped this way)
 
-- **Jobs, not calls.** `exec` starts a job and is acknowledged **at once** with its id; the command
-  runs on its own and writes to a file. A slow, chatty or `nohup … &`-backgrounded command never
-  blocks the connection or the next request.
+- **Jobs, not calls; and many at once.** `exec` starts a job and is acknowledged **at once** with its
+  id; the command runs in its own goroutine and its own process, writing to its **own** file. The
+  operator may have several tasks in flight at the same time — each is a separate stream keyed by its
+  id, and nothing bleeds between them. A slow, chatty or `nohup … &`-backgrounded command never blocks
+  the connection or the next request. (It is one stream **per job**; N concurrent jobs are N streams,
+  which is why each has its own id and file rather than one shared log.)
+- **Bounded output.** Because jobs run concurrently, each job's file is capped (`Options.MaxOutputBytes`,
+  32 MiB default; the job is marked `truncated` and the excess discarded), and only the most recent
+  `Options.MaxJobs` (100 default) finished jobs are kept — older ones are evicted and their files
+  removed. A running job is never evicted.
 - **Tail by byte offset.** `job_get` takes a `since` offset and returns only the bytes after it, so
   you watch a running job's partial output without re-receiving everything it has printed.
 - **Kill the tree.** Each job runs in its own process group; `job_kill` takes the whole tree.
