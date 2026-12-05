@@ -1,0 +1,216 @@
+// The JOB model: an Exec starts a job and is acknowledged at once. The job runs in its OWN process
+// group, writing stdout+stderr to a temp FILE (not a pipe). Running to a file is what makes a
+// backgrounded grandchild harmless: os/exec only has to wait for the direct child (the shell) to
+// exit, and a `nohup ... &` child that inherits the write end cannot stall it, because there is no
+// pipe whose EOF the parent waits on.
+
+package server
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	agentkitpb "github.com/easydev-org/agentkit/protocol/gen"
+)
+
+// maxJobReply caps the output read back in one job_get. The job keeps writing to its file; a caller
+// tails the rest with `since`. output_bytes always reports the true length.
+const maxJobReply = 8 << 20
+
+type job struct {
+	id      string
+	name    string
+	command string
+	pid     int
+	started time.Time
+	path    string // the output file
+
+	mu    sync.Mutex
+	state string // "running" | "exited" | "killed"
+	exit  int
+	ended time.Time
+	done  chan struct{} // closed when the job is no longer running
+}
+
+func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
+	if b.GetShell() == "" && len(b.GetArgv()) == 0 {
+		return errFrame(id, "bad_body", "`exec` needs `shell` or `argv`")
+	}
+
+	var cmd *exec.Cmd
+	var command string
+	if len(b.GetArgv()) > 0 {
+		cmd = exec.Command(b.GetArgv()[0], b.GetArgv()[1:]...)
+		command = strings.Join(b.GetArgv(), " ")
+	} else {
+		argv := append(shellPrefix(), b.GetShell())
+		cmd = exec.Command(argv[0], argv[1:]...)
+		command = b.GetShell()
+	}
+	if b.GetCwd() != "" {
+		cmd.Dir = a.resolve(b.GetCwd())
+	}
+	// Always hand the child a usable environment: an agent started by a bare `nohup`/service can lack
+	// a PATH, and then every bare tool name is "not found".
+	cmd.Env = shellEnv()
+
+	f, err := os.CreateTemp("", "agentkit-job-*")
+	if err != nil {
+		return errFrame(id, "bad_body", "creating the output file: "+err.Error())
+	}
+	cmd.Stdout, cmd.Stderr = f, f
+	isolate(cmd) // its own process group, so a kill takes the whole tree
+
+	if err := cmd.Start(); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return errFrame(id, "bad_body", "starting the command: "+err.Error())
+	}
+
+	j := &job{
+		id: idString(id), name: b.GetName(), command: command,
+		pid: cmd.Process.Pid, started: time.Now(), path: f.Name(),
+		state: "running", done: make(chan struct{}),
+	}
+	a.mu.Lock()
+	a.jobs[j.id] = j
+	a.mu.Unlock()
+
+	go func() {
+		err := cmd.Wait()
+		f.Close()
+		j.mu.Lock()
+		if j.state == "running" { // a kill may have set "killed" already
+			j.state = "exited"
+			j.exit = exitCode(err)
+		}
+		j.ended = time.Now()
+		j.mu.Unlock()
+		close(j.done)
+	}()
+
+	if b.GetTimeoutMs() > 0 {
+		t := time.Duration(b.GetTimeoutMs()) * time.Millisecond
+		go func() {
+			select {
+			case <-j.done:
+			case <-time.After(t):
+				j.kill()
+			}
+		}()
+	}
+
+	return okFrame(id, &agentkitpb.Reply_Exec{Exec: &agentkitpb.ExecReply{JobId: j.id, Pid: int64(j.pid)}})
+}
+
+func (a *Agent) opJobList(id uint64) *agentkitpb.Frame {
+	a.mu.Lock()
+	jobs := make([]*job, 0, len(a.jobs))
+	for _, j := range a.jobs {
+		jobs = append(jobs, j)
+	}
+	a.mu.Unlock()
+
+	out := &agentkitpb.JobListReply{}
+	for _, j := range jobs {
+		info := j.info(0, false)
+		info.Output = "" // a listing is metadata only
+		out.Jobs = append(out.Jobs, info)
+	}
+	return okFrame(id, &agentkitpb.Reply_JobList{JobList: out})
+}
+
+func (a *Agent) opJobGet(id uint64, b *agentkitpb.JobGetRequest) *agentkitpb.Frame {
+	j := a.getJob(b.GetJobId())
+	if j == nil {
+		return errFrame(id, "no_job", "no job "+b.GetJobId())
+	}
+	if b.GetWait() {
+		<-j.done
+	}
+	return okFrame(id, &agentkitpb.Reply_JobGet{JobGet: &agentkitpb.JobReply{Job: j.info(b.GetSince(), true)}})
+}
+
+func (a *Agent) opJobKill(id uint64, b *agentkitpb.JobKillRequest) *agentkitpb.Frame {
+	j := a.getJob(b.GetJobId())
+	if j == nil {
+		return errFrame(id, "no_job", "no job "+b.GetJobId())
+	}
+	j.kill()
+	return okFrame(id, nil)
+}
+
+func (a *Agent) getJob(id string) *job {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.jobs[id]
+}
+
+// info snapshots the job, reading output from `since` (capped at maxJobReply when withOutput).
+func (j *job) info(since int64, withOutput bool) *agentkitpb.JobInfo {
+	j.mu.Lock()
+	st, code, pid, ended := j.state, j.exit, j.pid, j.ended
+	j.mu.Unlock()
+
+	info := &agentkitpb.JobInfo{
+		JobId: j.id, Name: j.name, Command: j.command, State: st, Exit: int32(code),
+		StartedUnix: j.started.Unix(), Pid: int64(pid),
+	}
+	if !ended.IsZero() {
+		info.EndedUnix = ended.Unix()
+	}
+	if !withOutput {
+		return info
+	}
+
+	if f, err := os.Open(j.path); err == nil {
+		defer f.Close()
+		if fi, e := f.Stat(); e == nil {
+			info.OutputBytes = fi.Size()
+		}
+		if since < 0 {
+			since = 0
+		}
+		if since < info.OutputBytes {
+			if _, e := f.Seek(since, io.SeekStart); e == nil {
+				b, _ := io.ReadAll(io.LimitReader(f, maxJobReply))
+				info.Output = string(b)
+				info.Truncated = info.OutputBytes-since > int64(len(b))
+			}
+		}
+	}
+	return info
+}
+
+// kill stops a running job by killing its process group. State is set to "killed" BEFORE the kill so
+// the Wait goroutine (which only promotes "running" -> "exited") cannot lose the race and record it
+// as a normal exit.
+func (j *job) kill() {
+	j.mu.Lock()
+	if j.state != "running" {
+		j.mu.Unlock()
+		return
+	}
+	j.state = "killed"
+	j.exit = -1
+	pid := j.pid
+	j.mu.Unlock()
+	killGroup(pid)
+}
+
+func idString(id uint64) string { return "j" + strconv.FormatUint(id, 36) }
+
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode()
+	}
+	return 127
+}

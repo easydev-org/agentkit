@@ -1,0 +1,93 @@
+# agentkit
+
+The transport-agnostic core of a **remote agent**: an agent process dials **out** to a host, and the
+host runs commands on it, reads their output as it grows, stops them, and moves files — over whatever
+carries bytes (a TCP link, a WebSocket relay, a pipe).
+
+It is a library, not a product. Two packages are the whole thing:
+
+| package | side | what it is |
+|---|---|---|
+| `server` | agent (inside the machine you control) | serves the protocol on one connection |
+| `client` | host (your machine / a relay) | dials, starts jobs, tails output, moves files |
+| `wire` | both | length-prefixed protobuf framing over any `io.Reader`/`io.Writer` |
+| `ws` | both | a WebSocket adapter, so the same agent runs over a relay |
+| `protocol` | both | the `.proto` (generated Go is committed; builds need no protoc) |
+
+## The model (and why it is shaped this way)
+
+- **Jobs, not calls.** `exec` starts a job and is acknowledged **at once** with its id; the command
+  runs on its own and writes to a file. A slow, chatty or `nohup … &`-backgrounded command never
+  blocks the connection or the next request.
+- **Tail by byte offset.** `job_get` takes a `since` offset and returns only the bytes after it, so
+  you watch a running job's partial output without re-receiving everything it has printed.
+- **Kill the tree.** Each job runs in its own process group; `job_kill` takes the whole tree.
+- **Output to a file, never a pipe.** That is what makes a backgrounded grandchild harmless: the agent
+  only waits for the direct child (the shell) to exit, so there is no pipe whose EOF a `nohup … &`
+  child can hold open forever.
+- **Files inline or streamed.** Small files travel in one `file_read`/`file_write`; large ones stream
+  as `Chunk` frames (pull to download, pushed one-at-a-time with an ack to upload), so the agent holds
+  one chunk in memory at any file size and verifies a `sha256` on the way in.
+- **Transport-agnostic.** `wire` is varint-length + protobuf over an `io.ReadWriter`. TCP is the
+  default; `ws` turns a WebSocket into the same `io.ReadWriter`. A relay that forwards binary messages
+  needs no protocol change.
+
+## Use
+
+```sh
+go run ./examples/tcp     # an agent and a host on loopback: a job, a tail, an upload, a download
+```
+
+Agent side (inside the machine you want to drive):
+
+```go
+import (
+    "github.com/easydev-org/agentkit/server"
+    "github.com/easydev-org/agentkit/wire"
+)
+
+ag := server.New(server.Options{Token: os.Getenv("AGENT_TOKEN")}) // Root defaults to cwd
+conn, _ := net.Dial("tcp", hostAddr)                              // the agent dials OUT
+ag.Serve(wire.NewConn(conn))
+```
+
+Host side:
+
+```go
+c, _ := client.Dial(ctx, agentAddr, token)
+
+id, _ := c.Start(ctx, "make -j8 2>&1")           // returns at once; the job keeps running
+c.Follow(ctx, id, func(s string) { fmt.Print(s) }) // tails output by offset until it ends
+
+c.Upload(ctx, "in.bin", f)                        // streamed; returns the agent's sha256
+c.Download(ctx, "out.bin", w)                     // streamed
+```
+
+Over a WebSocket relay, only the connection changes:
+
+```go
+ag.Serve(ws.Conn(wsConn))          // agent, on the WebSocket it dialled
+c := client.New(ws.New(wsConn), token) // host, on the WebSocket the relay handed it
+```
+
+## Build, test
+
+```sh
+make test          # unit + end-to-end over real TCP loopback
+make proto         # regenerate protocol/gen (only after editing the .proto)
+```
+
+CI runs `go vet`, the tests and a six-platform cross build.
+
+## What it is not
+
+- It is not an authentication or authorisation system. One shared token guards the connection; who may
+  reach the agent is the transport's job (a relay that checks its own key, a VPN, loopback).
+- It is not a sandbox. A job runs with the agent's OS permissions, and file paths are resolved from the
+  agent's root but not jailed to it.
+- It is not a scheduler or a fleet. One host, one agent, one connection — compose it into whatever
+  fleet you need.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE).

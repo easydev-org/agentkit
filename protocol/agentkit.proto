@@ -1,0 +1,233 @@
+// agentkit.proto — ONE definition of the wire between a HOST and an AGENT.
+//
+// agentkit is the transport-agnostic core of a remote agent: the agent dials OUT to a host (through
+// whatever carries bytes — a TCP connection, a WebSocket relay, a pipe), and the host drives it. The
+// wire below is the whole vocabulary: run commands as asynchronous JOBS, inspect their output by
+// byte offset, stop them, and move files (small ones in a single read/write, large ones streamed).
+//
+// = WHY THIS SHAPE ======================================================================
+//
+//   * Every Request carries an `id`; every Reply echoes it. A transport may dispatch requests
+//     concurrently, so replies arrive out of order and are matched by id — never by position.
+//   * A job is started and acknowledged AT ONCE; it runs on its own and is read later by id. A slow
+//     or backgrounded command therefore never blocks the connection or the next request.
+//   * Output is read INCREMENTALLY (`since` is a byte offset), so a running job's partial output is
+//     visible without re-sending everything it has ever printed.
+//   * File data is RAW `bytes` — protobuf, not base64-in-JSON — and large transfers are streamed as
+//     Chunk frames (pull for read, push for write), so the agent holds one chunk at a time at any
+//     file size.
+//
+// The wire is NOT self-delimiting; the transport frames it (see wire/: varint length + Frame).
+syntax = "proto3";
+
+package agentkit.v1;
+
+option go_package = "github.com/easydev-org/agentkit/protocol/gen;agentkitpb";
+
+// Frame is one message on the wire, either direction.
+message Frame {
+  uint64 id = 1; // correlates a Reply/Chunk with its Request
+
+  oneof msg {
+    Request req   = 2; // host -> agent: do something
+    Reply   reply = 3; // agent -> host: the answer
+    Chunk   chunk = 4; // either direction: a block of a streamed file
+  }
+}
+
+// Request is one operation. The op is a typed oneof, so the agent dispatches without string parsing.
+message Request {
+  string auth = 1; // shared secret; empty disables the check (a hand-run agent on a laptop)
+
+  oneof op {
+    PingRequest  ping  = 100;
+    InfoRequest  info  = 101;
+
+    ExecRequest    exec     = 10; // start a job
+    JobListRequest job_list = 11; // every job this agent remembers
+    JobGetRequest  job_get  = 12; // one job's state and output (from a byte offset)
+    JobKillRequest job_kill = 13; // stop a job (its whole process group)
+
+    FileStatRequest   file_stat   = 20;
+    FileListRequest   file_list   = 21;
+    FileReadRequest   file_read   = 22; // small read (offset + count)
+    FileWriteRequest  file_write  = 23; // small write (whole payload)
+    FileDeleteRequest file_delete = 24;
+    FileMoveRequest   file_move   = 25;
+    FileCopyRequest   file_copy   = 26;
+
+    FileOpenReadRequest  file_open_read  = 30; // begin a streamed download
+    FilePullRequest      file_pull       = 31; // ask for the next chunk of `stream`
+    FileOpenWriteRequest file_open_write = 32; // begin a streamed upload
+    FileCloseRequest     file_close      = 33; // end a stream (answers byte count + sha256)
+
+    // A Chunk frame (id = the chunk's own id) carries upload data; the agent acknowledges each one
+    // with a Reply of the same id, which is the window=1 flow control for a write stream.
+  }
+}
+
+// Reply is the answer to one Request. `ok` false means `error` says why.
+message Reply {
+  bool  ok    = 1;
+  Error error = 2;
+
+  oneof body {
+    PingReply  ping  = 100;
+    InfoReply  info  = 101;
+    ExecReply  exec  = 10;
+    JobListReply job_list = 11;
+    JobReply     job_get  = 12;
+    FileStatReply  file_stat   = 20;
+    FileListReply  file_list   = 21;
+    FileReadReply  file_read   = 22;
+    FileWriteReply file_write  = 23;
+    FileDeleteReply file_delete = 24;
+    FileMoveReply   file_move   = 25;
+    FileCopyReply   file_copy   = 26;
+    FileOpenReply   file_open   = 30; // answers both open_read and open_write
+    FileCloseReply  file_close  = 33;
+  }
+}
+
+// Error is a refusal. `code` is stable and safe to branch on; `message` is for humans.
+message Error {
+  string code    = 1; // "unauth" | "bad_body" | "no_job" | "no_stream" | "not_found" | ...
+  string message = 2;
+}
+
+// ============================ control ============================
+
+message PingRequest {}
+message PingReply   { bool pong = 1; }
+
+message InfoRequest {}
+message InfoReply {
+  string version    = 1;
+  uint32 protocol   = 2; // == 1
+  string os         = 3; // runtime.GOOS
+  string arch       = 4; // runtime.GOARCH
+  bool   privileged = 5; // euid 0 (always true on Windows)
+  string root       = 6; // the agent's working directory
+  repeated string ops = 7; // the ops this build implements
+}
+
+// ============================ jobs ============================
+
+// ExecRequest starts a job. Give `shell` (a line run through the platform shell) OR `argv` (an
+// executable and its arguments), not both. `timeout_ms` > 0 arms a deadline that kills the whole
+// process tree when it passes, ending the job as "killed".
+message ExecRequest {
+  string          shell      = 1;
+  repeated string argv       = 2;
+  string          cwd        = 3; // optional; relative to the agent's working directory
+  int32           timeout_ms = 4;
+  string          name       = 5; // optional caller label, echoed back for display
+}
+
+// ExecReply is returned IMMEDIATELY — the job keeps running.
+message ExecReply { string job_id = 1; int64 pid = 2; }
+
+message JobListRequest {}
+message JobListReply { repeated JobInfo jobs = 1; } // metadata only; read output with job_get
+
+// JobGetRequest reads one job. `since` is a byte offset into the job's combined output: 0 reads from
+// the start, and the reply's `output` is only the bytes after `since`, so a caller tails cheaply.
+message JobGetRequest {
+  string job_id = 1;
+  int64  since  = 2;
+  bool   wait   = 3; // block until the job finishes before answering (bounded by the caller's timeout)
+}
+message JobReply { JobInfo job = 1; }
+
+message JobInfo {
+  string job_id  = 1;
+  string name    = 2;
+  string command = 3; // the shell line, or the joined argv
+  string state   = 4; // "running" | "exited" | "killed"
+  int32  exit    = 5; // valid when state != "running"
+  string output  = 6; // bytes from `since` (job_get) or "" (job_list)
+  int64  output_bytes = 7; // total bytes captured so far
+  bool   truncated    = 8; // true when `output` was capped for one reply
+  int64  started_unix = 9;
+  int64  ended_unix   = 10; // 0 while running
+  int64  pid          = 11;
+}
+
+message JobKillRequest { string job_id = 1; }
+
+// ============================ files (small) ============================
+
+message FileStatRequest { string path = 1; }
+message FileStatReply {
+  uint64 size       = 1;
+  uint32 mode       = 2;
+  int64  mtime_unix = 3;
+  bool   is_dir     = 4;
+  bool   symlink    = 5;
+}
+
+message FileListRequest {
+  string path  = 1;
+  int32  depth = 2; // 1 = immediate children (default); >1 recurses up to this many levels
+  int32  limit = 3; // 0 = a sane default (5000)
+}
+message FileListReply {
+  bool     is_dir    = 1;
+  repeated DirEntry entries = 2;
+  bool     truncated = 3;
+}
+message DirEntry {
+  string path       = 1; // relative to the listed directory
+  string name       = 2;
+  uint64 size       = 3;
+  uint32 mode       = 4;
+  bool   is_dir     = 5;
+  bool   symlink    = 6;
+  int64  mtime_unix = 7;
+}
+
+message FileReadRequest { string path = 1; uint64 offset = 2; uint32 count = 3; } // count 0 = to EOF
+message FileReadReply  { bytes data = 1; bool eof = 2; uint64 size = 3; }
+
+message FileWriteRequest { string path = 1; bytes data = 2; uint32 mode = 3; bool append = 4; }
+message FileWriteReply  { uint64 wrote = 1; }
+
+message FileDeleteRequest { string path = 1; bool recursive = 2; }
+message FileDeleteReply  { bool removed = 1; }
+
+message FileMoveRequest { string from = 1; string to = 2; }
+message FileMoveReply  { bool moved = 1; }
+
+message FileCopyRequest { string from = 1; string to = 2; bool recursive = 3; }
+message FileCopyReply  { uint64 bytes = 1; }
+
+// ============================ files (streamed) ============================
+
+// A stream is identified by the agent; the host references it in every pull/push/close.
+enum StreamMode { READ = 0; WRITE = 1; }
+
+message FileOpenReadRequest  { string path = 1; }
+message FileOpenWriteRequest { string path = 1; uint32 mode = 2; } // mode 0 => 0644
+message FileOpenReply {
+  uint32 stream = 1;
+  uint64 size   = 2; // known for READ
+  StreamMode mode = 3;
+}
+
+// FilePullRequest asks the agent for the NEXT chunk of a read stream: at most `max` bytes at `offset`.
+// The agent answers with ONE Chunk frame (not a Reply), so a large download never buffers the file.
+message FilePullRequest { uint32 stream = 1; uint64 offset = 2; uint32 max = 3; }
+
+message FileCloseRequest { uint32 stream = 1; }
+message FileCloseReply {
+  uint64 bytes  = 1;
+  bytes  sha256 = 2; // for a WRITE stream, the digest of everything written
+}
+
+// A block of a streamed file. Direction is implied by the stream's mode.
+message Chunk {
+  uint32 stream = 1;
+  uint64 offset = 2;
+  bool   eof    = 3;
+  bytes  data   = 4;
+}
