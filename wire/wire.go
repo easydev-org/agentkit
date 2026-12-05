@@ -36,12 +36,13 @@ func Write(w io.Writer, f *agentkitpb.Frame) error {
 	if len(body) > MaxFrame {
 		return fmt.Errorf("%w: %d bytes exceeds the %d-byte limit", ErrBadFrame, len(body), MaxFrame)
 	}
-	var hdr [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(hdr[:], uint64(len(body)))
-	if _, err := w.Write(hdr[:n]); err != nil {
-		return err
-	}
-	_, err = w.Write(body)
+	// ONE Write call for header+body, not two: a WebSocket adapter maps one Write to one binary
+	// message, so a split here would put the length prefix and the payload in separate frames.
+	// (A relay that forwards whole messages relies on this: one frame = one Write.)
+	frame := make([]byte, binary.MaxVarintLen64+len(body))
+	n := binary.PutUvarint(frame, uint64(len(body)))
+	copy(frame[n:], body)
+	_, err = w.Write(frame[:n+len(body)])
 	return err
 }
 
