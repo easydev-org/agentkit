@@ -43,6 +43,7 @@ message Request {
     PingRequest  ping  = 100;
     InfoRequest  info  = 101;
     NetIfacesRequest net_ifaces = 102; // read-only: interfaces and their addresses
+    ShutdownRequest  shutdown   = 103; // host -> agent: finish cleanly (agent exits with code 0)
 
     ExecRequest    exec     = 10; // start a job
     JobListRequest job_list = 11; // every job this agent remembers
@@ -76,6 +77,7 @@ message Reply {
     PingReply  ping  = 100;
     InfoReply  info  = 101;
     NetIfacesReply net_ifaces = 102;
+    ShutdownReply  shutdown   = 103;
     ExecReply  exec  = 10;
     JobListReply job_list = 11;
     JobReply     job_get  = 12;
@@ -98,6 +100,9 @@ message Error {
 }
 
 // ============================ control ============================
+
+message ShutdownRequest {}
+message ShutdownReply   { bool accepted = 1; } // the agent will exit(0) after replying
 
 message PingRequest {}
 message PingReply   { bool pong = 1; }

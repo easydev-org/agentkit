@@ -157,6 +157,14 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
+// Shutdown asks the agent to finish cleanly: it replies, then exits with code 0. Use this instead of
+// killing the runner, so the runner's job ends as SUCCESS rather than cancelled/failure.
+func (c *Client) Shutdown(ctx context.Context) error {
+	_, err := c.call(ctx, &agentkitpb.Request{Auth: c.tok,
+		Op: &agentkitpb.Request_Shutdown{Shutdown: &agentkitpb.ShutdownRequest{}}}, c.id())
+	return err
+}
+
 // Info describes the agent.
 func (c *Client) Info(ctx context.Context) (*agentkitpb.InfoReply, error) {
 	r, err := c.call(ctx, &agentkitpb.Request{Auth: c.tok,

@@ -60,7 +60,16 @@ type Agent struct {
 	jobSeq  uint64 // global, monotonic job-id counter
 	streams map[uint32]*stream
 	nextID  uint32
+
+	shutdown chan struct{} // closed when the host asks the agent to finish; Run returns nil then
+	shutOnce sync.Once
 }
+
+// ShutdownCh is closed when a host sends the Shutdown op (or Close is called). An embedding main can
+// select on it to exit(0) cleanly - the graceful "done" that ends a runner's job as success.
+func (a *Agent) ShutdownCh() <-chan struct{} { return a.shutdown }
+
+func (a *Agent) requestShutdown() { a.shutOnce.Do(func() { close(a.shutdown) }) }
 
 // New builds an Agent. It does not touch the network.
 func New(opts Options) *Agent {
@@ -84,6 +93,7 @@ func New(opts Options) *Agent {
 		maxJobs:  maxJobs,
 		jobs:     map[string]*job{},
 		streams:  map[uint32]*stream{},
+		shutdown: make(chan struct{}),
 	}
 }
 
@@ -136,6 +146,14 @@ func (a *Agent) Serve(conn *wire.Conn) error {
 				}
 			}
 		}(f)
+
+		// A Shutdown op was handled: stop reading so Serve returns and Run can exit cleanly.
+		select {
+		case <-a.shutdown:
+			wg.Wait()
+			return nil
+		default:
+		}
 	}
 }
 
@@ -156,6 +174,9 @@ func (a *Agent) handle(f *agentkitpb.Frame) *agentkitpb.Frame {
 		return a.opInfo(f.GetId())
 	case *agentkitpb.Request_NetIfaces:
 		return a.opNetIfaces(f.GetId())
+	case *agentkitpb.Request_Shutdown:
+		a.requestShutdown()
+		return okFrame(f.GetId(), &agentkitpb.Reply_Shutdown{Shutdown: &agentkitpb.ShutdownReply{Accepted: true}})
 	case *agentkitpb.Request_Exec:
 		return a.opExec(f.GetId(), op.Exec)
 	case *agentkitpb.Request_JobList:
@@ -219,6 +240,8 @@ func okFrame(id uint64, body any) *agentkitpb.Frame {
 	case *agentkitpb.Reply_Info:
 		r.Body = b
 	case *agentkitpb.Reply_NetIfaces:
+		r.Body = b
+	case *agentkitpb.Reply_Shutdown:
 		r.Body = b
 	case *agentkitpb.Reply_Exec:
 		r.Body = b

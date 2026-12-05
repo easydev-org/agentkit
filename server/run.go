@@ -69,6 +69,11 @@ func (a *Agent) Run(ctx context.Context, dial Dialer, opts RunOptions) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		select {
+		case <-a.shutdown:
+			return nil // a clean finish; the embedder exits 0
+		default:
+		}
 
 		if opts.MaxDowntime > 0 && !downSince.IsZero() && time.Since(downSince) > opts.MaxDowntime {
 			return fmt.Errorf("agentkit: no host for %s (MaxDowntime), giving up", opts.MaxDowntime)
