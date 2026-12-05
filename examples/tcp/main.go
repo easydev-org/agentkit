@@ -84,6 +84,16 @@ func main() {
 		fmt.Printf("script job %s %s (exit %d)\n", sid, sj.State, sj.Exit)
 	}
 
+	// 1c. env is added (PATH kept); net_ifaces is one shape on every OS.
+	eid, _ := c.StartOpts(ctx, &agentkitpb.ExecRequest{Shell: "echo GREETING=$GREETING",
+		Env: []string{"GREETING=hello-from-host"}})
+	ej, _ := c.Job(ctx, eid, 0, true)
+	fmt.Print(ej.GetOutput())
+	if ifs, err := c.NetIfaces(ctx); err == nil && len(ifs) > 0 {
+		fmt.Printf("net_ifaces: %d interfaces, first=%s up=%v\n",
+			len(ifs), ifs[0].GetName(), hasFlag(ifs[0], "up"))
+	}
+
 	// 2. streamed upload, checksummed by the agent; then download and compare.
 	payload := bytes.Repeat([]byte("agentkit\n"), 400000) // ~3.6 MiB, spans chunks
 	got, err := c.Upload(ctx, "blob.bin", bytes.NewReader(payload))
@@ -110,4 +120,13 @@ func pickInterpreter(info *agentkitpb.InfoReply, langs ...string) string {
 		}
 	}
 	return ""
+}
+
+func hasFlag(i *agentkitpb.NetIface, name string) bool {
+	for _, f := range i.GetFlags() {
+		if f == name {
+			return true
+		}
+	}
+	return false
 }

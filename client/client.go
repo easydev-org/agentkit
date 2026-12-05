@@ -191,6 +191,16 @@ func (c *Client) RunScript(ctx context.Context, lang, source string, args ...str
 	return c.StartOpts(ctx, &agentkitpb.ExecRequest{Script: source, Lang: lang, Args: args})
 }
 
+// NetIfaces returns the agent machine's interfaces and their addresses (one shape on every OS).
+func (c *Client) NetIfaces(ctx context.Context) ([]*agentkitpb.NetIface, error) {
+	r, err := c.call(ctx, &agentkitpb.Request{Auth: c.tok,
+		Op: &agentkitpb.Request_NetIfaces{NetIfaces: &agentkitpb.NetIfacesRequest{}}}, c.id())
+	if err != nil {
+		return nil, err
+	}
+	return r.GetNetIfaces().GetIfaces(), nil
+}
+
 // Interpreters reports which script languages this agent can run (from info).
 func (c *Client) Interpreters(ctx context.Context) ([]*agentkitpb.Interpreter, error) {
 	info, err := c.Info(ctx)

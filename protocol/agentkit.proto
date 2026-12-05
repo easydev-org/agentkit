@@ -42,6 +42,7 @@ message Request {
   oneof op {
     PingRequest  ping  = 100;
     InfoRequest  info  = 101;
+    NetIfacesRequest net_ifaces = 102; // read-only: interfaces and their addresses
 
     ExecRequest    exec     = 10; // start a job
     JobListRequest job_list = 11; // every job this agent remembers
@@ -74,6 +75,7 @@ message Reply {
   oneof body {
     PingReply  ping  = 100;
     InfoReply  info  = 101;
+    NetIfacesReply net_ifaces = 102;
     ExecReply  exec  = 10;
     JobListReply job_list = 11;
     JobReply     job_get  = 12;
@@ -121,6 +123,24 @@ message Interpreter {
   string version = 4; // best-effort, e.g. "Python 3.12.3" (may be empty)
 }
 
+// net_ifaces returns the machine's interfaces in ONE shape on every OS (netlink / GetAdaptersAddresses
+// / route sockets are normalised by Go), so a caller needs no per-OS command or parser.
+message NetIfacesRequest {}
+message NetIfacesReply { repeated NetIface ifaces = 1; }
+message NetIface {
+  string name             = 1;
+  string hardware_address = 2; // MAC, "" when none (loopback, tunnels)
+  uint32 mtu              = 3;
+  repeated string flags   = 4; // "up","loopback","broadcast","pointtopoint","multicast","running"
+  repeated NetAddr addresses = 5;
+}
+message NetAddr {
+  string ip    = 1;
+  string type  = 2; // "ipv4" | "ipv6"
+  uint32 prefix = 3;
+  string scope = 4; // v6 link-local zone = the interface name ("" otherwise)
+}
+
 // ============================ jobs ============================
 
 // ExecRequest starts a job. Give EXACTLY ONE of:
@@ -146,6 +166,9 @@ message ExecRequest {
   string          script     = 6; // a complete script source; requires `lang`
   string          lang       = 7; // "python" | "python3" | "node" | "sh" | "bash" | "pwsh" | "powershell"
   repeated string args       = 8; // extra command-line arguments (script jobs)
+  // Extra environment as "K=V", ADDED to the agent's own environment (PATH and the rest are kept).
+  // A later entry for the same key wins. Not a replacement: dropping PATH breaks child processes.
+  repeated string env        = 9;
 }
 
 // ExecReply is returned IMMEDIATELY — the job keeps running.

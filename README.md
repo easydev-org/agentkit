@@ -12,6 +12,7 @@ It is a library, not a product. Two packages are the whole thing:
 | `client` | host (your machine / a relay) | dials, starts jobs, tails output, moves files |
 | `wire` | both | length-prefixed protobuf framing over any `io.Reader`/`io.Writer` |
 | `ws` | both | a WebSocket adapter, so the same agent runs over a relay |
+| `cmd/agentkit-agent` | agent | a reference agent binary: `-connect host:port` + reconnect |
 | `protocol` | both | the `.proto` (generated Go is committed; builds need no protoc) |
 
 ## The model (and why it is shaped this way)
@@ -37,6 +38,10 @@ It is a library, not a product. Two packages are the whole thing:
   extension the interpreter needs (and, for node, CJK/ESM by content) and runs it with the interpreter
   plus any `args`. `info.interpreters` says which languages exist on that machine and their exact
   command and version, so a caller picks one that is actually there.
+- **Extra environment.** `exec.env` is a list of `"K=V"` ADDED to the agent's environment (PATH and the
+  rest are kept; a later key wins), never a replacement.
+- **Interfaces, normalised.** `net_ifaces` returns every interface and address in one shape on every OS,
+  so you never write `ip addr` / `ifconfig` / `ipconfig` parsers.
 - **Files inline or streamed.** Small files travel in one `file_read`/`file_write`; large ones stream
   as `Chunk` frames (pull to download, pushed one-at-a-time with an ack to upload), so the agent holds
   one chunk in memory at any file size and verifies a `sha256` on the way in.
@@ -50,18 +55,23 @@ It is a library, not a product. Two packages are the whole thing:
 go run ./examples/tcp     # an agent and a host on loopback: a job, a tail, an upload, a download
 ```
 
-Agent side (inside the machine you want to drive):
+Agent side (inside the machine you want to drive). The simplest form is the bundled binary:
+
+```sh
+agentkit-agent -connect host:port -token "$AGENTKIT_TOKEN"
+```
+
+Or embed it: `server.Run` dials out and reconnects with backoff, reusing the same `Agent`, so jobs
+started before a drop are still queryable after the next connection:
 
 ```go
-import (
-    "github.com/easydev-org/agentkit/server"
-    "github.com/easydev-org/agentkit/wire"
-)
-
-ag := server.New(server.Options{Token: os.Getenv("AGENT_TOKEN")}) // Root defaults to cwd
-conn, _ := net.Dial("tcp", hostAddr)                              // the agent dials OUT
-ag.Serve(wire.NewConn(conn))
+ag := server.New(server.Options{Token: os.Getenv("AGENTKIT_TOKEN")}) // Root defaults to cwd
+ag.Run(ctx, func(ctx context.Context) (io.ReadWriter, error) {       // dial OUT (TCP, WS, pipe)
+    return net.Dial("tcp", hostAddr)
+}, server.RunOptions{})
 ```
+
+Or serve a single already-open connection with `ag.Serve(wire.NewConn(conn))`.
 
 Host side:
 

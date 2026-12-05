@@ -92,9 +92,10 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	if b.GetCwd() != "" {
 		cmd.Dir = a.resolve(b.GetCwd())
 	}
-	// Always hand the child a usable environment: an agent started by a bare `nohup`/service can lack
-	// a PATH, and then every bare tool name is "not found".
-	cmd.Env = shellEnv()
+	// Always hand the child a usable environment (an agent started by a bare `nohup`/service can lack
+	// a PATH), then ADD the caller's env: overwrite a key it names, keep the rest. Appending after
+	// shellEnv() means a later "K=V" wins for that key while PATH and everything else survives.
+	cmd.Env = append(shellEnv(), b.GetEnv()...)
 
 	f, err := os.CreateTemp(a.outDir, "agentkit-job-*")
 	if err != nil {

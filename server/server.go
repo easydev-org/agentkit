@@ -153,6 +153,8 @@ func (a *Agent) handle(f *agentkitpb.Frame) *agentkitpb.Frame {
 		return okFrame(f.GetId(), &agentkitpb.Reply_Ping{Ping: &agentkitpb.PingReply{Pong: true}})
 	case *agentkitpb.Request_Info:
 		return a.opInfo(f.GetId())
+	case *agentkitpb.Request_NetIfaces:
+		return a.opNetIfaces(f.GetId())
 	case *agentkitpb.Request_Exec:
 		return a.opExec(f.GetId(), op.Exec)
 	case *agentkitpb.Request_JobList:
@@ -199,7 +201,7 @@ func (a *Agent) opInfo(id uint64) *agentkitpb.Frame {
 
 func supportedOps() []string {
 	return []string{
-		"ping", "info",
+		"ping", "info", "net_ifaces",
 		"exec", "job_list", "job_get", "job_kill",
 		"file_stat", "file_list", "file_read", "file_write", "file_delete", "file_move", "file_copy",
 		"file_open_read", "file_pull", "file_open_write", "file_close",
@@ -214,6 +216,8 @@ func okFrame(id uint64, body any) *agentkitpb.Frame {
 	case *agentkitpb.Reply_Ping:
 		r.Body = b
 	case *agentkitpb.Reply_Info:
+		r.Body = b
+	case *agentkitpb.Reply_NetIfaces:
 		r.Body = b
 	case *agentkitpb.Reply_Exec:
 		r.Body = b
