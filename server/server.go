@@ -102,11 +102,14 @@ func New(opts Options) *Agent {
 // fatal read error (io.EOF when the peer closed cleanly) after every in-flight handler has finished.
 func (a *Agent) Serve(conn *wire.Conn) error {
 	// Close the connection when a shutdown is requested, so a blocked Read returns and Serve ends.
+	// The watcher also stops when Serve returns (serveDone), so it never leaks.
+	serveDone := make(chan struct{})
+	defer close(serveDone)
 	go func() {
 		select {
 		case <-a.shutdown:
 			_ = conn.Close()
-		case <-time.After(24 * time.Hour): // no-op guard; goroutine ends with the process otherwise
+		case <-serveDone:
 		}
 	}()
 	sem := make(chan struct{}, maxInFlight)
