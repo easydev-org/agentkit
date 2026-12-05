@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/easydev-org/agentkit/client"
+	agentkitpb "github.com/easydev-org/agentkit/protocol/gen"
 	"github.com/easydev-org/agentkit/server"
 	"github.com/easydev-org/agentkit/wire"
 )
@@ -67,6 +68,22 @@ func main() {
 	}
 	fmt.Printf("job %s %s (exit %d)\n", id, final.State, final.Exit)
 
+	// 1b. a COMPLETE script (not a shell line): send the program, the agent runs it with the right
+	//     interpreter. `Interpreters` says what this machine has.
+	for _, in := range info.GetInterpreters() {
+		if in.GetAvailable() {
+			fmt.Printf("interpreter %-10s %s\n", in.GetLang(), in.GetVersion())
+		}
+	}
+	if py := pickInterpreter(info, "python3", "python"); py != "" {
+		sid, err := c.RunScript(ctx, py, "import sys\nprint('script args:', sys.argv[1:])\n", "one", "two")
+		if err != nil {
+			log.Fatal(err)
+		}
+		sj, _ := c.Follow(ctx, sid, func(s string) { fmt.Print(s) })
+		fmt.Printf("script job %s %s (exit %d)\n", sid, sj.State, sj.Exit)
+	}
+
 	// 2. streamed upload, checksummed by the agent; then download and compare.
 	payload := bytes.Repeat([]byte("agentkit\n"), 400000) // ~3.6 MiB, spans chunks
 	got, err := c.Upload(ctx, "blob.bin", bytes.NewReader(payload))
@@ -82,4 +99,15 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("downloaded %d bytes, identical: %v\n", n, bytes.Equal(buf.Bytes(), payload))
+}
+
+func pickInterpreter(info *agentkitpb.InfoReply, langs ...string) string {
+	for _, want := range langs {
+		for _, in := range info.GetInterpreters() {
+			if in.GetLang() == want && in.GetAvailable() {
+				return want
+			}
+		}
+	}
+	return ""
 }

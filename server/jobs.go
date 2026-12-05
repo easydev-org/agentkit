@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,12 +24,13 @@ import (
 const maxJobReply = 8 << 20
 
 type job struct {
-	id      string
-	name    string
-	command string
-	pid     int
-	started time.Time
-	path    string // the output file
+	id         string
+	name       string
+	command    string
+	pid        int
+	started    time.Time
+	path       string // the output file
+	scriptPath string // the temp script, when the job was a `script`
 
 	cap *capWriter // owns the file writes; its truncated flag is authoritative
 
@@ -40,16 +42,49 @@ type job struct {
 }
 
 func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
-	if b.GetShell() == "" && len(b.GetArgv()) == 0 {
-		return errFrame(id, "bad_body", "`exec` needs `shell` or `argv`")
+	// Exactly one of shell / argv / script.
+	kinds := 0
+	if b.GetShell() != "" {
+		kinds++
+	}
+	if len(b.GetArgv()) > 0 {
+		kinds++
+	}
+	if b.GetScript() != "" {
+		kinds++
+	}
+	if kinds == 0 {
+		return errFrame(id, "bad_body", "`exec` needs `shell`, `argv` or `script`")
+	}
+	if kinds > 1 {
+		return errFrame(id, "bad_body", "`exec` takes only one of `shell`, `argv`, `script`")
 	}
 
 	var cmd *exec.Cmd
 	var command string
-	if len(b.GetArgv()) > 0 {
+	var scriptPath string // when a script was written, remove it when the job ends
+	switch {
+	case b.GetScript() != "":
+		// A whole program: write it with the interpreter's extension, then run it.
+		if b.GetLang() == "" {
+			return errFrame(id, "bad_body", "`script` needs `lang` (e.g. python3, node, bash)")
+		}
+		p, err := writeScript(a.outDir, b.GetLang(), b.GetScript())
+		if err != nil {
+			return errFrame(id, "no_interpreter", err.Error())
+		}
+		scriptPath = p
+		argv := scriptCommand(p, b.GetLang(), b.GetArgs())
+		if argv == nil {
+			os.Remove(p)
+			return errFrame(id, "no_interpreter", "language is not available: "+b.GetLang())
+		}
+		cmd = exec.Command(argv[0], argv[1:]...)
+		command = b.GetLang() + " " + filepath.Base(p)
+	case len(b.GetArgv()) > 0:
 		cmd = exec.Command(b.GetArgv()[0], b.GetArgv()[1:]...)
 		command = strings.Join(b.GetArgv(), " ")
-	} else {
+	default:
 		argv := append(shellPrefix(), b.GetShell())
 		cmd = exec.Command(argv[0], argv[1:]...)
 		command = b.GetShell()
@@ -73,12 +108,15 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	if err := cmd.Start(); err != nil {
 		f.Close()
 		os.Remove(f.Name())
+		if scriptPath != "" {
+			os.Remove(scriptPath)
+		}
 		return errFrame(id, "bad_body", "starting the command: "+err.Error())
 	}
 
 	j := &job{
 		id: idString(id), name: b.GetName(), command: command,
-		pid: cmd.Process.Pid, started: time.Now(), path: f.Name(),
+		pid: cmd.Process.Pid, started: time.Now(), path: f.Name(), scriptPath: scriptPath,
 		state: "running", done: make(chan struct{}), cap: cw,
 	}
 	a.evictOldFinished()
@@ -89,6 +127,9 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	go func() {
 		err := cmd.Wait()
 		f.Close()
+		if scriptPath != "" {
+			os.Remove(scriptPath)
+		}
 		j.mu.Lock()
 		if j.state == "running" { // a kill may have set "killed" already
 			j.state = "exited"

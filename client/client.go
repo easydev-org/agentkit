@@ -184,6 +184,22 @@ func (c *Client) StartOpts(ctx context.Context, req *agentkitpb.ExecRequest) (st
 	return r.GetExec().GetJobId(), nil
 }
 
+// RunScript runs a COMPLETE script (python / node / bash / sh / pwsh ...) as a job and returns at
+// once with its id. `lang` names the interpreter (e.g. "python3", "node", "bash"); `args` are passed on
+// the script's command line. Read the result with Job / Follow.
+func (c *Client) RunScript(ctx context.Context, lang, source string, args ...string) (string, error) {
+	return c.StartOpts(ctx, &agentkitpb.ExecRequest{Script: source, Lang: lang, Args: args})
+}
+
+// Interpreters reports which script languages this agent can run (from info).
+func (c *Client) Interpreters(ctx context.Context) ([]*agentkitpb.Interpreter, error) {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return info.GetInterpreters(), nil
+}
+
 // Job reads one job from byte `since`; wait blocks until it finishes (bounded by ctx).
 func (c *Client) Job(ctx context.Context, id string, since int64, wait bool) (*agentkitpb.JobInfo, error) {
 	r, err := c.call(ctx, &agentkitpb.Request{Auth: c.tok,

@@ -109,19 +109,43 @@ message InfoReply {
   bool   privileged = 5; // euid 0 (always true on Windows)
   string root       = 6; // the agent's working directory
   repeated string ops = 7; // the ops this build implements
+  // The script languages this machine can actually run, with the command each maps to. A caller reads
+  // this to pick a `lang` that exists here instead of guessing.
+  repeated Interpreter interpreters = 8;
+}
+
+message Interpreter {
+  string lang    = 1; // the name a caller sends as ExecRequest.lang, e.g. "python3", "node", "bash"
+  string command = 2; // the executable found on PATH ("" if this lang is not available)
+  bool   available = 3;
+  string version = 4; // best-effort, e.g. "Python 3.12.3" (may be empty)
 }
 
 // ============================ jobs ============================
 
-// ExecRequest starts a job. Give `shell` (a line run through the platform shell) OR `argv` (an
-// executable and its arguments), not both. `timeout_ms` > 0 arms a deadline that kills the whole
-// process tree when it passes, ending the job as "killed".
+// ExecRequest starts a job. Give EXACTLY ONE of:
+//
+//   * `shell`  - a line run through the platform shell (bash/sh on unix, cmd on Windows);
+//   * `argv`   - an executable and its arguments, run directly (no shell);
+//   * `script` - a COMPLETE script file's source, run by the interpreter named by `lang`.
+//
+// `script` is what lets a caller send a whole program instead of a shell line: the agent writes the
+// source to a temp file with the right extension and runs it with the interpreter
+// (`python3 file.py`, `node file.mjs`, `bash file.sh`, ...). `lang` selects the interpreter; its
+// accepted values and the actual commands are reported by `info.interpreter` (see InterpreterInfo),
+// so a caller never has to guess what a given machine has.
+//
+// `timeout_ms` > 0 arms a deadline that kills the whole process tree when it passes, ending the job
+// as "killed". `args` are appended to a `script`'s command line (`python3 file.py <args...>`).
 message ExecRequest {
   string          shell      = 1;
   repeated string argv       = 2;
   string          cwd        = 3; // optional; relative to the agent's working directory
   int32           timeout_ms = 4;
   string          name       = 5; // optional caller label, echoed back for display
+  string          script     = 6; // a complete script source; requires `lang`
+  string          lang       = 7; // "python" | "python3" | "node" | "sh" | "bash" | "pwsh" | "powershell"
+  repeated string args       = 8; // extra command-line arguments (script jobs)
 }
 
 // ExecReply is returned IMMEDIATELY — the job keeps running.

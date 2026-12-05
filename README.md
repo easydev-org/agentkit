@@ -32,6 +32,11 @@ It is a library, not a product. Two packages are the whole thing:
 - **Output to a file, never a pipe.** That is what makes a backgrounded grandchild harmless: the agent
   only waits for the direct child (the shell) to exit, so there is no pipe whose EOF a `nohup … &`
   child can hold open forever.
+- **Scripts, not just shell lines.** `exec` takes `script` + `lang` (python3, python, node, bash, sh,
+  pwsh, powershell, ruby, perl, php): the agent writes the COMPLETE source to a temp file with the
+  extension the interpreter needs (and, for node, CJK/ESM by content) and runs it with the interpreter
+  plus any `args`. `info.interpreters` says which languages exist on that machine and their exact
+  command and version, so a caller picks one that is actually there.
 - **Files inline or streamed.** Small files travel in one `file_read`/`file_write`; large ones stream
   as `Chunk` frames (pull to download, pushed one-at-a-time with an ack to upload), so the agent holds
   one chunk in memory at any file size and verifies a `sha256` on the way in.
@@ -65,6 +70,10 @@ c, _ := client.Dial(ctx, agentAddr, token)
 
 id, _ := c.Start(ctx, "make -j8 2>&1")           // returns at once; the job keeps running
 c.Follow(ctx, id, func(s string) { fmt.Print(s) }) // tails output by offset until it ends
+
+// or send a whole program instead of a shell line:
+py, _ := c.RunScript(ctx, "python3", "import sys\nprint(sys.argv[1:])\n", "a", "b")
+c.Follow(ctx, py, func(s string) { fmt.Print(s) })
 
 c.Upload(ctx, "in.bin", f)                        // streamed; returns the agent's sha256
 c.Download(ctx, "out.bin", w)                     // streamed

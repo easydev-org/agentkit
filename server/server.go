@@ -193,6 +193,7 @@ func (a *Agent) opInfo(id uint64) *agentkitpb.Frame {
 	return okFrame(id, &agentkitpb.Reply_Info{Info: &agentkitpb.InfoReply{
 		Version: Version, Protocol: Protocol, Os: runtime.GOOS, Arch: runtime.GOARCH,
 		Privileged: isPrivileged(), Root: a.root, Ops: supportedOps(),
+		Interpreters: interpretInfo(),
 	}})
 }
 

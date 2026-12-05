@@ -988,14 +988,17 @@ func (*InfoRequest) Descriptor() ([]byte, []int) {
 }
 
 type InfoReply struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
-	Protocol      uint32                 `protobuf:"varint,2,opt,name=protocol,proto3" json:"protocol,omitempty"`     // == 1
-	Os            string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`                  // runtime.GOOS
-	Arch          string                 `protobuf:"bytes,4,opt,name=arch,proto3" json:"arch,omitempty"`              // runtime.GOARCH
-	Privileged    bool                   `protobuf:"varint,5,opt,name=privileged,proto3" json:"privileged,omitempty"` // euid 0 (always true on Windows)
-	Root          string                 `protobuf:"bytes,6,opt,name=root,proto3" json:"root,omitempty"`              // the agent's working directory
-	Ops           []string               `protobuf:"bytes,7,rep,name=ops,proto3" json:"ops,omitempty"`                // the ops this build implements
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Version    string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	Protocol   uint32                 `protobuf:"varint,2,opt,name=protocol,proto3" json:"protocol,omitempty"`     // == 1
+	Os         string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`                  // runtime.GOOS
+	Arch       string                 `protobuf:"bytes,4,opt,name=arch,proto3" json:"arch,omitempty"`              // runtime.GOARCH
+	Privileged bool                   `protobuf:"varint,5,opt,name=privileged,proto3" json:"privileged,omitempty"` // euid 0 (always true on Windows)
+	Root       string                 `protobuf:"bytes,6,opt,name=root,proto3" json:"root,omitempty"`              // the agent's working directory
+	Ops        []string               `protobuf:"bytes,7,rep,name=ops,proto3" json:"ops,omitempty"`                // the ops this build implements
+	// The script languages this machine can actually run, with the command each maps to. A caller reads
+	// this to pick a `lang` that exists here instead of guessing.
+	Interpreters  []*Interpreter `protobuf:"bytes,8,rep,name=interpreters,proto3" json:"interpreters,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1079,23 +1082,112 @@ func (x *InfoReply) GetOps() []string {
 	return nil
 }
 
-// ExecRequest starts a job. Give `shell` (a line run through the platform shell) OR `argv` (an
-// executable and its arguments), not both. `timeout_ms` > 0 arms a deadline that kills the whole
-// process tree when it passes, ending the job as "killed".
+func (x *InfoReply) GetInterpreters() []*Interpreter {
+	if x != nil {
+		return x.Interpreters
+	}
+	return nil
+}
+
+type Interpreter struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Lang          string                 `protobuf:"bytes,1,opt,name=lang,proto3" json:"lang,omitempty"`       // the name a caller sends as ExecRequest.lang, e.g. "python3", "node", "bash"
+	Command       string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"` // the executable found on PATH ("" if this lang is not available)
+	Available     bool                   `protobuf:"varint,3,opt,name=available,proto3" json:"available,omitempty"`
+	Version       string                 `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"` // best-effort, e.g. "Python 3.12.3" (may be empty)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Interpreter) Reset() {
+	*x = Interpreter{}
+	mi := &file_protocol_agentkit_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Interpreter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Interpreter) ProtoMessage() {}
+
+func (x *Interpreter) ProtoReflect() protoreflect.Message {
+	mi := &file_protocol_agentkit_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Interpreter.ProtoReflect.Descriptor instead.
+func (*Interpreter) Descriptor() ([]byte, []int) {
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *Interpreter) GetLang() string {
+	if x != nil {
+		return x.Lang
+	}
+	return ""
+}
+
+func (x *Interpreter) GetCommand() string {
+	if x != nil {
+		return x.Command
+	}
+	return ""
+}
+
+func (x *Interpreter) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *Interpreter) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+// ExecRequest starts a job. Give EXACTLY ONE of:
+//
+//   - `shell`  - a line run through the platform shell (bash/sh on unix, cmd on Windows);
+//   - `argv`   - an executable and its arguments, run directly (no shell);
+//   - `script` - a COMPLETE script file's source, run by the interpreter named by `lang`.
+//
+// `script` is what lets a caller send a whole program instead of a shell line: the agent writes the
+// source to a temp file with the right extension and runs it with the interpreter
+// (`python3 file.py`, `node file.mjs`, `bash file.sh`, ...). `lang` selects the interpreter; its
+// accepted values and the actual commands are reported by `info.interpreter` (see InterpreterInfo),
+// so a caller never has to guess what a given machine has.
+//
+// `timeout_ms` > 0 arms a deadline that kills the whole process tree when it passes, ending the job
+// as "killed". `args` are appended to a `script`'s command line (`python3 file.py <args...>`).
 type ExecRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Shell         string                 `protobuf:"bytes,1,opt,name=shell,proto3" json:"shell,omitempty"`
 	Argv          []string               `protobuf:"bytes,2,rep,name=argv,proto3" json:"argv,omitempty"`
 	Cwd           string                 `protobuf:"bytes,3,opt,name=cwd,proto3" json:"cwd,omitempty"` // optional; relative to the agent's working directory
 	TimeoutMs     int32                  `protobuf:"varint,4,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	Name          string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"` // optional caller label, echoed back for display
+	Name          string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`     // optional caller label, echoed back for display
+	Script        string                 `protobuf:"bytes,6,opt,name=script,proto3" json:"script,omitempty"` // a complete script source; requires `lang`
+	Lang          string                 `protobuf:"bytes,7,opt,name=lang,proto3" json:"lang,omitempty"`     // "python" | "python3" | "node" | "sh" | "bash" | "pwsh" | "powershell"
+	Args          []string               `protobuf:"bytes,8,rep,name=args,proto3" json:"args,omitempty"`     // extra command-line arguments (script jobs)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExecRequest) Reset() {
 	*x = ExecRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[8]
+	mi := &file_protocol_agentkit_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1107,7 +1199,7 @@ func (x *ExecRequest) String() string {
 func (*ExecRequest) ProtoMessage() {}
 
 func (x *ExecRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[8]
+	mi := &file_protocol_agentkit_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1120,7 +1212,7 @@ func (x *ExecRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecRequest.ProtoReflect.Descriptor instead.
 func (*ExecRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{8}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ExecRequest) GetShell() string {
@@ -1158,6 +1250,27 @@ func (x *ExecRequest) GetName() string {
 	return ""
 }
 
+func (x *ExecRequest) GetScript() string {
+	if x != nil {
+		return x.Script
+	}
+	return ""
+}
+
+func (x *ExecRequest) GetLang() string {
+	if x != nil {
+		return x.Lang
+	}
+	return ""
+}
+
+func (x *ExecRequest) GetArgs() []string {
+	if x != nil {
+		return x.Args
+	}
+	return nil
+}
+
 // ExecReply is returned IMMEDIATELY — the job keeps running.
 type ExecReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1169,7 +1282,7 @@ type ExecReply struct {
 
 func (x *ExecReply) Reset() {
 	*x = ExecReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[9]
+	mi := &file_protocol_agentkit_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1181,7 +1294,7 @@ func (x *ExecReply) String() string {
 func (*ExecReply) ProtoMessage() {}
 
 func (x *ExecReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[9]
+	mi := &file_protocol_agentkit_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1194,7 +1307,7 @@ func (x *ExecReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecReply.ProtoReflect.Descriptor instead.
 func (*ExecReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{9}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExecReply) GetJobId() string {
@@ -1219,7 +1332,7 @@ type JobListRequest struct {
 
 func (x *JobListRequest) Reset() {
 	*x = JobListRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[10]
+	mi := &file_protocol_agentkit_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1231,7 +1344,7 @@ func (x *JobListRequest) String() string {
 func (*JobListRequest) ProtoMessage() {}
 
 func (x *JobListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[10]
+	mi := &file_protocol_agentkit_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1244,7 +1357,7 @@ func (x *JobListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobListRequest.ProtoReflect.Descriptor instead.
 func (*JobListRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{10}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{11}
 }
 
 type JobListReply struct {
@@ -1256,7 +1369,7 @@ type JobListReply struct {
 
 func (x *JobListReply) Reset() {
 	*x = JobListReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[11]
+	mi := &file_protocol_agentkit_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1268,7 +1381,7 @@ func (x *JobListReply) String() string {
 func (*JobListReply) ProtoMessage() {}
 
 func (x *JobListReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[11]
+	mi := &file_protocol_agentkit_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1281,7 +1394,7 @@ func (x *JobListReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobListReply.ProtoReflect.Descriptor instead.
 func (*JobListReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{11}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *JobListReply) GetJobs() []*JobInfo {
@@ -1304,7 +1417,7 @@ type JobGetRequest struct {
 
 func (x *JobGetRequest) Reset() {
 	*x = JobGetRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[12]
+	mi := &file_protocol_agentkit_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1316,7 +1429,7 @@ func (x *JobGetRequest) String() string {
 func (*JobGetRequest) ProtoMessage() {}
 
 func (x *JobGetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[12]
+	mi := &file_protocol_agentkit_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1329,7 +1442,7 @@ func (x *JobGetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobGetRequest.ProtoReflect.Descriptor instead.
 func (*JobGetRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{12}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *JobGetRequest) GetJobId() string {
@@ -1362,7 +1475,7 @@ type JobReply struct {
 
 func (x *JobReply) Reset() {
 	*x = JobReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[13]
+	mi := &file_protocol_agentkit_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1374,7 +1487,7 @@ func (x *JobReply) String() string {
 func (*JobReply) ProtoMessage() {}
 
 func (x *JobReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[13]
+	mi := &file_protocol_agentkit_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1387,7 +1500,7 @@ func (x *JobReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobReply.ProtoReflect.Descriptor instead.
 func (*JobReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{13}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *JobReply) GetJob() *JobInfo {
@@ -1416,7 +1529,7 @@ type JobInfo struct {
 
 func (x *JobInfo) Reset() {
 	*x = JobInfo{}
-	mi := &file_protocol_agentkit_proto_msgTypes[14]
+	mi := &file_protocol_agentkit_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1428,7 +1541,7 @@ func (x *JobInfo) String() string {
 func (*JobInfo) ProtoMessage() {}
 
 func (x *JobInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[14]
+	mi := &file_protocol_agentkit_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1441,7 +1554,7 @@ func (x *JobInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobInfo.ProtoReflect.Descriptor instead.
 func (*JobInfo) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{14}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *JobInfo) GetJobId() string {
@@ -1530,7 +1643,7 @@ type JobKillRequest struct {
 
 func (x *JobKillRequest) Reset() {
 	*x = JobKillRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[15]
+	mi := &file_protocol_agentkit_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1542,7 +1655,7 @@ func (x *JobKillRequest) String() string {
 func (*JobKillRequest) ProtoMessage() {}
 
 func (x *JobKillRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[15]
+	mi := &file_protocol_agentkit_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1555,7 +1668,7 @@ func (x *JobKillRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobKillRequest.ProtoReflect.Descriptor instead.
 func (*JobKillRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{15}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *JobKillRequest) GetJobId() string {
@@ -1574,7 +1687,7 @@ type FileStatRequest struct {
 
 func (x *FileStatRequest) Reset() {
 	*x = FileStatRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[16]
+	mi := &file_protocol_agentkit_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1586,7 +1699,7 @@ func (x *FileStatRequest) String() string {
 func (*FileStatRequest) ProtoMessage() {}
 
 func (x *FileStatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[16]
+	mi := &file_protocol_agentkit_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1599,7 +1712,7 @@ func (x *FileStatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileStatRequest.ProtoReflect.Descriptor instead.
 func (*FileStatRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{16}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *FileStatRequest) GetPath() string {
@@ -1622,7 +1735,7 @@ type FileStatReply struct {
 
 func (x *FileStatReply) Reset() {
 	*x = FileStatReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[17]
+	mi := &file_protocol_agentkit_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1634,7 +1747,7 @@ func (x *FileStatReply) String() string {
 func (*FileStatReply) ProtoMessage() {}
 
 func (x *FileStatReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[17]
+	mi := &file_protocol_agentkit_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1647,7 +1760,7 @@ func (x *FileStatReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileStatReply.ProtoReflect.Descriptor instead.
 func (*FileStatReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{17}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *FileStatReply) GetSize() uint64 {
@@ -1696,7 +1809,7 @@ type FileListRequest struct {
 
 func (x *FileListRequest) Reset() {
 	*x = FileListRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[18]
+	mi := &file_protocol_agentkit_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1708,7 +1821,7 @@ func (x *FileListRequest) String() string {
 func (*FileListRequest) ProtoMessage() {}
 
 func (x *FileListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[18]
+	mi := &file_protocol_agentkit_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1721,7 +1834,7 @@ func (x *FileListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileListRequest.ProtoReflect.Descriptor instead.
 func (*FileListRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{18}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *FileListRequest) GetPath() string {
@@ -1756,7 +1869,7 @@ type FileListReply struct {
 
 func (x *FileListReply) Reset() {
 	*x = FileListReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[19]
+	mi := &file_protocol_agentkit_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1768,7 +1881,7 @@ func (x *FileListReply) String() string {
 func (*FileListReply) ProtoMessage() {}
 
 func (x *FileListReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[19]
+	mi := &file_protocol_agentkit_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1781,7 +1894,7 @@ func (x *FileListReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileListReply.ProtoReflect.Descriptor instead.
 func (*FileListReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{19}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *FileListReply) GetIsDir() bool {
@@ -1820,7 +1933,7 @@ type DirEntry struct {
 
 func (x *DirEntry) Reset() {
 	*x = DirEntry{}
-	mi := &file_protocol_agentkit_proto_msgTypes[20]
+	mi := &file_protocol_agentkit_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1832,7 +1945,7 @@ func (x *DirEntry) String() string {
 func (*DirEntry) ProtoMessage() {}
 
 func (x *DirEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[20]
+	mi := &file_protocol_agentkit_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1845,7 +1958,7 @@ func (x *DirEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirEntry.ProtoReflect.Descriptor instead.
 func (*DirEntry) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{20}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *DirEntry) GetPath() string {
@@ -1908,7 +2021,7 @@ type FileReadRequest struct {
 
 func (x *FileReadRequest) Reset() {
 	*x = FileReadRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[21]
+	mi := &file_protocol_agentkit_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1920,7 +2033,7 @@ func (x *FileReadRequest) String() string {
 func (*FileReadRequest) ProtoMessage() {}
 
 func (x *FileReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[21]
+	mi := &file_protocol_agentkit_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1933,7 +2046,7 @@ func (x *FileReadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileReadRequest.ProtoReflect.Descriptor instead.
 func (*FileReadRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{21}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *FileReadRequest) GetPath() string {
@@ -1968,7 +2081,7 @@ type FileReadReply struct {
 
 func (x *FileReadReply) Reset() {
 	*x = FileReadReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[22]
+	mi := &file_protocol_agentkit_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1980,7 +2093,7 @@ func (x *FileReadReply) String() string {
 func (*FileReadReply) ProtoMessage() {}
 
 func (x *FileReadReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[22]
+	mi := &file_protocol_agentkit_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1993,7 +2106,7 @@ func (x *FileReadReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileReadReply.ProtoReflect.Descriptor instead.
 func (*FileReadReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{22}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *FileReadReply) GetData() []byte {
@@ -2029,7 +2142,7 @@ type FileWriteRequest struct {
 
 func (x *FileWriteRequest) Reset() {
 	*x = FileWriteRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[23]
+	mi := &file_protocol_agentkit_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2041,7 +2154,7 @@ func (x *FileWriteRequest) String() string {
 func (*FileWriteRequest) ProtoMessage() {}
 
 func (x *FileWriteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[23]
+	mi := &file_protocol_agentkit_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2054,7 +2167,7 @@ func (x *FileWriteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileWriteRequest.ProtoReflect.Descriptor instead.
 func (*FileWriteRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{23}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *FileWriteRequest) GetPath() string {
@@ -2094,7 +2207,7 @@ type FileWriteReply struct {
 
 func (x *FileWriteReply) Reset() {
 	*x = FileWriteReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[24]
+	mi := &file_protocol_agentkit_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2106,7 +2219,7 @@ func (x *FileWriteReply) String() string {
 func (*FileWriteReply) ProtoMessage() {}
 
 func (x *FileWriteReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[24]
+	mi := &file_protocol_agentkit_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2119,7 +2232,7 @@ func (x *FileWriteReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileWriteReply.ProtoReflect.Descriptor instead.
 func (*FileWriteReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{24}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *FileWriteReply) GetWrote() uint64 {
@@ -2139,7 +2252,7 @@ type FileDeleteRequest struct {
 
 func (x *FileDeleteRequest) Reset() {
 	*x = FileDeleteRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[25]
+	mi := &file_protocol_agentkit_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2151,7 +2264,7 @@ func (x *FileDeleteRequest) String() string {
 func (*FileDeleteRequest) ProtoMessage() {}
 
 func (x *FileDeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[25]
+	mi := &file_protocol_agentkit_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2164,7 +2277,7 @@ func (x *FileDeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileDeleteRequest.ProtoReflect.Descriptor instead.
 func (*FileDeleteRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{25}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *FileDeleteRequest) GetPath() string {
@@ -2190,7 +2303,7 @@ type FileDeleteReply struct {
 
 func (x *FileDeleteReply) Reset() {
 	*x = FileDeleteReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[26]
+	mi := &file_protocol_agentkit_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2202,7 +2315,7 @@ func (x *FileDeleteReply) String() string {
 func (*FileDeleteReply) ProtoMessage() {}
 
 func (x *FileDeleteReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[26]
+	mi := &file_protocol_agentkit_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2215,7 +2328,7 @@ func (x *FileDeleteReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileDeleteReply.ProtoReflect.Descriptor instead.
 func (*FileDeleteReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{26}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *FileDeleteReply) GetRemoved() bool {
@@ -2235,7 +2348,7 @@ type FileMoveRequest struct {
 
 func (x *FileMoveRequest) Reset() {
 	*x = FileMoveRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[27]
+	mi := &file_protocol_agentkit_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2247,7 +2360,7 @@ func (x *FileMoveRequest) String() string {
 func (*FileMoveRequest) ProtoMessage() {}
 
 func (x *FileMoveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[27]
+	mi := &file_protocol_agentkit_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2260,7 +2373,7 @@ func (x *FileMoveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileMoveRequest.ProtoReflect.Descriptor instead.
 func (*FileMoveRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{27}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *FileMoveRequest) GetFrom() string {
@@ -2286,7 +2399,7 @@ type FileMoveReply struct {
 
 func (x *FileMoveReply) Reset() {
 	*x = FileMoveReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[28]
+	mi := &file_protocol_agentkit_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2298,7 +2411,7 @@ func (x *FileMoveReply) String() string {
 func (*FileMoveReply) ProtoMessage() {}
 
 func (x *FileMoveReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[28]
+	mi := &file_protocol_agentkit_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2311,7 +2424,7 @@ func (x *FileMoveReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileMoveReply.ProtoReflect.Descriptor instead.
 func (*FileMoveReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{28}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *FileMoveReply) GetMoved() bool {
@@ -2332,7 +2445,7 @@ type FileCopyRequest struct {
 
 func (x *FileCopyRequest) Reset() {
 	*x = FileCopyRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[29]
+	mi := &file_protocol_agentkit_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2344,7 +2457,7 @@ func (x *FileCopyRequest) String() string {
 func (*FileCopyRequest) ProtoMessage() {}
 
 func (x *FileCopyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[29]
+	mi := &file_protocol_agentkit_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2357,7 +2470,7 @@ func (x *FileCopyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileCopyRequest.ProtoReflect.Descriptor instead.
 func (*FileCopyRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{29}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *FileCopyRequest) GetFrom() string {
@@ -2390,7 +2503,7 @@ type FileCopyReply struct {
 
 func (x *FileCopyReply) Reset() {
 	*x = FileCopyReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[30]
+	mi := &file_protocol_agentkit_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2402,7 +2515,7 @@ func (x *FileCopyReply) String() string {
 func (*FileCopyReply) ProtoMessage() {}
 
 func (x *FileCopyReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[30]
+	mi := &file_protocol_agentkit_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2415,7 +2528,7 @@ func (x *FileCopyReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileCopyReply.ProtoReflect.Descriptor instead.
 func (*FileCopyReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{30}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *FileCopyReply) GetBytes() uint64 {
@@ -2434,7 +2547,7 @@ type FileOpenReadRequest struct {
 
 func (x *FileOpenReadRequest) Reset() {
 	*x = FileOpenReadRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[31]
+	mi := &file_protocol_agentkit_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2446,7 +2559,7 @@ func (x *FileOpenReadRequest) String() string {
 func (*FileOpenReadRequest) ProtoMessage() {}
 
 func (x *FileOpenReadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[31]
+	mi := &file_protocol_agentkit_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2459,7 +2572,7 @@ func (x *FileOpenReadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOpenReadRequest.ProtoReflect.Descriptor instead.
 func (*FileOpenReadRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{31}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *FileOpenReadRequest) GetPath() string {
@@ -2479,7 +2592,7 @@ type FileOpenWriteRequest struct {
 
 func (x *FileOpenWriteRequest) Reset() {
 	*x = FileOpenWriteRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[32]
+	mi := &file_protocol_agentkit_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2491,7 +2604,7 @@ func (x *FileOpenWriteRequest) String() string {
 func (*FileOpenWriteRequest) ProtoMessage() {}
 
 func (x *FileOpenWriteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[32]
+	mi := &file_protocol_agentkit_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2504,7 +2617,7 @@ func (x *FileOpenWriteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOpenWriteRequest.ProtoReflect.Descriptor instead.
 func (*FileOpenWriteRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{32}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *FileOpenWriteRequest) GetPath() string {
@@ -2532,7 +2645,7 @@ type FileOpenReply struct {
 
 func (x *FileOpenReply) Reset() {
 	*x = FileOpenReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[33]
+	mi := &file_protocol_agentkit_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2544,7 +2657,7 @@ func (x *FileOpenReply) String() string {
 func (*FileOpenReply) ProtoMessage() {}
 
 func (x *FileOpenReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[33]
+	mi := &file_protocol_agentkit_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2557,7 +2670,7 @@ func (x *FileOpenReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileOpenReply.ProtoReflect.Descriptor instead.
 func (*FileOpenReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{33}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *FileOpenReply) GetStream() uint32 {
@@ -2594,7 +2707,7 @@ type FilePullRequest struct {
 
 func (x *FilePullRequest) Reset() {
 	*x = FilePullRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[34]
+	mi := &file_protocol_agentkit_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2606,7 +2719,7 @@ func (x *FilePullRequest) String() string {
 func (*FilePullRequest) ProtoMessage() {}
 
 func (x *FilePullRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[34]
+	mi := &file_protocol_agentkit_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2619,7 +2732,7 @@ func (x *FilePullRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilePullRequest.ProtoReflect.Descriptor instead.
 func (*FilePullRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{34}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *FilePullRequest) GetStream() uint32 {
@@ -2652,7 +2765,7 @@ type FileCloseRequest struct {
 
 func (x *FileCloseRequest) Reset() {
 	*x = FileCloseRequest{}
-	mi := &file_protocol_agentkit_proto_msgTypes[35]
+	mi := &file_protocol_agentkit_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2664,7 +2777,7 @@ func (x *FileCloseRequest) String() string {
 func (*FileCloseRequest) ProtoMessage() {}
 
 func (x *FileCloseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[35]
+	mi := &file_protocol_agentkit_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2677,7 +2790,7 @@ func (x *FileCloseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileCloseRequest.ProtoReflect.Descriptor instead.
 func (*FileCloseRequest) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{35}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *FileCloseRequest) GetStream() uint32 {
@@ -2697,7 +2810,7 @@ type FileCloseReply struct {
 
 func (x *FileCloseReply) Reset() {
 	*x = FileCloseReply{}
-	mi := &file_protocol_agentkit_proto_msgTypes[36]
+	mi := &file_protocol_agentkit_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2709,7 +2822,7 @@ func (x *FileCloseReply) String() string {
 func (*FileCloseReply) ProtoMessage() {}
 
 func (x *FileCloseReply) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[36]
+	mi := &file_protocol_agentkit_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2722,7 +2835,7 @@ func (x *FileCloseReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileCloseReply.ProtoReflect.Descriptor instead.
 func (*FileCloseReply) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{36}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *FileCloseReply) GetBytes() uint64 {
@@ -2752,7 +2865,7 @@ type Chunk struct {
 
 func (x *Chunk) Reset() {
 	*x = Chunk{}
-	mi := &file_protocol_agentkit_proto_msgTypes[37]
+	mi := &file_protocol_agentkit_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2764,7 +2877,7 @@ func (x *Chunk) String() string {
 func (*Chunk) ProtoMessage() {}
 
 func (x *Chunk) ProtoReflect() protoreflect.Message {
-	mi := &file_protocol_agentkit_proto_msgTypes[37]
+	mi := &file_protocol_agentkit_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2777,7 +2890,7 @@ func (x *Chunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Chunk.ProtoReflect.Descriptor instead.
 func (*Chunk) Descriptor() ([]byte, []int) {
-	return file_protocol_agentkit_proto_rawDescGZIP(), []int{37}
+	return file_protocol_agentkit_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Chunk) GetStream() uint32 {
@@ -2871,7 +2984,7 @@ const file_protocol_agentkit_proto_rawDesc = "" +
 	"\vPingRequest\"\x1f\n" +
 	"\tPingReply\x12\x12\n" +
 	"\x04pong\x18\x01 \x01(\bR\x04pong\"\r\n" +
-	"\vInfoRequest\"\xab\x01\n" +
+	"\vInfoRequest\"\xe9\x01\n" +
 	"\tInfoReply\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\rR\bprotocol\x12\x0e\n" +
@@ -2881,14 +2994,23 @@ const file_protocol_agentkit_proto_rawDesc = "" +
 	"privileged\x18\x05 \x01(\bR\n" +
 	"privileged\x12\x12\n" +
 	"\x04root\x18\x06 \x01(\tR\x04root\x12\x10\n" +
-	"\x03ops\x18\a \x03(\tR\x03ops\"|\n" +
+	"\x03ops\x18\a \x03(\tR\x03ops\x12<\n" +
+	"\finterpreters\x18\b \x03(\v2\x18.agentkit.v1.InterpreterR\finterpreters\"s\n" +
+	"\vInterpreter\x12\x12\n" +
+	"\x04lang\x18\x01 \x01(\tR\x04lang\x12\x18\n" +
+	"\acommand\x18\x02 \x01(\tR\acommand\x12\x1c\n" +
+	"\tavailable\x18\x03 \x01(\bR\tavailable\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\tR\aversion\"\xbc\x01\n" +
 	"\vExecRequest\x12\x14\n" +
 	"\x05shell\x18\x01 \x01(\tR\x05shell\x12\x12\n" +
 	"\x04argv\x18\x02 \x03(\tR\x04argv\x12\x10\n" +
 	"\x03cwd\x18\x03 \x01(\tR\x03cwd\x12\x1d\n" +
 	"\n" +
 	"timeout_ms\x18\x04 \x01(\x05R\ttimeoutMs\x12\x12\n" +
-	"\x04name\x18\x05 \x01(\tR\x04name\"4\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\x12\x16\n" +
+	"\x06script\x18\x06 \x01(\tR\x06script\x12\x12\n" +
+	"\x04lang\x18\a \x01(\tR\x04lang\x12\x12\n" +
+	"\x04args\x18\b \x03(\tR\x04args\"4\n" +
 	"\tExecReply\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x10\n" +
 	"\x03pid\x18\x02 \x01(\x03R\x03pid\"\x10\n" +
@@ -3015,7 +3137,7 @@ func file_protocol_agentkit_proto_rawDescGZIP() []byte {
 }
 
 var file_protocol_agentkit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_protocol_agentkit_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_protocol_agentkit_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_protocol_agentkit_proto_goTypes = []any{
 	(StreamMode)(0),              // 0: agentkit.v1.StreamMode
 	(*Frame)(nil),                // 1: agentkit.v1.Frame
@@ -3026,82 +3148,84 @@ var file_protocol_agentkit_proto_goTypes = []any{
 	(*PingReply)(nil),            // 6: agentkit.v1.PingReply
 	(*InfoRequest)(nil),          // 7: agentkit.v1.InfoRequest
 	(*InfoReply)(nil),            // 8: agentkit.v1.InfoReply
-	(*ExecRequest)(nil),          // 9: agentkit.v1.ExecRequest
-	(*ExecReply)(nil),            // 10: agentkit.v1.ExecReply
-	(*JobListRequest)(nil),       // 11: agentkit.v1.JobListRequest
-	(*JobListReply)(nil),         // 12: agentkit.v1.JobListReply
-	(*JobGetRequest)(nil),        // 13: agentkit.v1.JobGetRequest
-	(*JobReply)(nil),             // 14: agentkit.v1.JobReply
-	(*JobInfo)(nil),              // 15: agentkit.v1.JobInfo
-	(*JobKillRequest)(nil),       // 16: agentkit.v1.JobKillRequest
-	(*FileStatRequest)(nil),      // 17: agentkit.v1.FileStatRequest
-	(*FileStatReply)(nil),        // 18: agentkit.v1.FileStatReply
-	(*FileListRequest)(nil),      // 19: agentkit.v1.FileListRequest
-	(*FileListReply)(nil),        // 20: agentkit.v1.FileListReply
-	(*DirEntry)(nil),             // 21: agentkit.v1.DirEntry
-	(*FileReadRequest)(nil),      // 22: agentkit.v1.FileReadRequest
-	(*FileReadReply)(nil),        // 23: agentkit.v1.FileReadReply
-	(*FileWriteRequest)(nil),     // 24: agentkit.v1.FileWriteRequest
-	(*FileWriteReply)(nil),       // 25: agentkit.v1.FileWriteReply
-	(*FileDeleteRequest)(nil),    // 26: agentkit.v1.FileDeleteRequest
-	(*FileDeleteReply)(nil),      // 27: agentkit.v1.FileDeleteReply
-	(*FileMoveRequest)(nil),      // 28: agentkit.v1.FileMoveRequest
-	(*FileMoveReply)(nil),        // 29: agentkit.v1.FileMoveReply
-	(*FileCopyRequest)(nil),      // 30: agentkit.v1.FileCopyRequest
-	(*FileCopyReply)(nil),        // 31: agentkit.v1.FileCopyReply
-	(*FileOpenReadRequest)(nil),  // 32: agentkit.v1.FileOpenReadRequest
-	(*FileOpenWriteRequest)(nil), // 33: agentkit.v1.FileOpenWriteRequest
-	(*FileOpenReply)(nil),        // 34: agentkit.v1.FileOpenReply
-	(*FilePullRequest)(nil),      // 35: agentkit.v1.FilePullRequest
-	(*FileCloseRequest)(nil),     // 36: agentkit.v1.FileCloseRequest
-	(*FileCloseReply)(nil),       // 37: agentkit.v1.FileCloseReply
-	(*Chunk)(nil),                // 38: agentkit.v1.Chunk
+	(*Interpreter)(nil),          // 9: agentkit.v1.Interpreter
+	(*ExecRequest)(nil),          // 10: agentkit.v1.ExecRequest
+	(*ExecReply)(nil),            // 11: agentkit.v1.ExecReply
+	(*JobListRequest)(nil),       // 12: agentkit.v1.JobListRequest
+	(*JobListReply)(nil),         // 13: agentkit.v1.JobListReply
+	(*JobGetRequest)(nil),        // 14: agentkit.v1.JobGetRequest
+	(*JobReply)(nil),             // 15: agentkit.v1.JobReply
+	(*JobInfo)(nil),              // 16: agentkit.v1.JobInfo
+	(*JobKillRequest)(nil),       // 17: agentkit.v1.JobKillRequest
+	(*FileStatRequest)(nil),      // 18: agentkit.v1.FileStatRequest
+	(*FileStatReply)(nil),        // 19: agentkit.v1.FileStatReply
+	(*FileListRequest)(nil),      // 20: agentkit.v1.FileListRequest
+	(*FileListReply)(nil),        // 21: agentkit.v1.FileListReply
+	(*DirEntry)(nil),             // 22: agentkit.v1.DirEntry
+	(*FileReadRequest)(nil),      // 23: agentkit.v1.FileReadRequest
+	(*FileReadReply)(nil),        // 24: agentkit.v1.FileReadReply
+	(*FileWriteRequest)(nil),     // 25: agentkit.v1.FileWriteRequest
+	(*FileWriteReply)(nil),       // 26: agentkit.v1.FileWriteReply
+	(*FileDeleteRequest)(nil),    // 27: agentkit.v1.FileDeleteRequest
+	(*FileDeleteReply)(nil),      // 28: agentkit.v1.FileDeleteReply
+	(*FileMoveRequest)(nil),      // 29: agentkit.v1.FileMoveRequest
+	(*FileMoveReply)(nil),        // 30: agentkit.v1.FileMoveReply
+	(*FileCopyRequest)(nil),      // 31: agentkit.v1.FileCopyRequest
+	(*FileCopyReply)(nil),        // 32: agentkit.v1.FileCopyReply
+	(*FileOpenReadRequest)(nil),  // 33: agentkit.v1.FileOpenReadRequest
+	(*FileOpenWriteRequest)(nil), // 34: agentkit.v1.FileOpenWriteRequest
+	(*FileOpenReply)(nil),        // 35: agentkit.v1.FileOpenReply
+	(*FilePullRequest)(nil),      // 36: agentkit.v1.FilePullRequest
+	(*FileCloseRequest)(nil),     // 37: agentkit.v1.FileCloseRequest
+	(*FileCloseReply)(nil),       // 38: agentkit.v1.FileCloseReply
+	(*Chunk)(nil),                // 39: agentkit.v1.Chunk
 }
 var file_protocol_agentkit_proto_depIdxs = []int32{
 	2,  // 0: agentkit.v1.Frame.req:type_name -> agentkit.v1.Request
 	3,  // 1: agentkit.v1.Frame.reply:type_name -> agentkit.v1.Reply
-	38, // 2: agentkit.v1.Frame.chunk:type_name -> agentkit.v1.Chunk
+	39, // 2: agentkit.v1.Frame.chunk:type_name -> agentkit.v1.Chunk
 	5,  // 3: agentkit.v1.Request.ping:type_name -> agentkit.v1.PingRequest
 	7,  // 4: agentkit.v1.Request.info:type_name -> agentkit.v1.InfoRequest
-	9,  // 5: agentkit.v1.Request.exec:type_name -> agentkit.v1.ExecRequest
-	11, // 6: agentkit.v1.Request.job_list:type_name -> agentkit.v1.JobListRequest
-	13, // 7: agentkit.v1.Request.job_get:type_name -> agentkit.v1.JobGetRequest
-	16, // 8: agentkit.v1.Request.job_kill:type_name -> agentkit.v1.JobKillRequest
-	17, // 9: agentkit.v1.Request.file_stat:type_name -> agentkit.v1.FileStatRequest
-	19, // 10: agentkit.v1.Request.file_list:type_name -> agentkit.v1.FileListRequest
-	22, // 11: agentkit.v1.Request.file_read:type_name -> agentkit.v1.FileReadRequest
-	24, // 12: agentkit.v1.Request.file_write:type_name -> agentkit.v1.FileWriteRequest
-	26, // 13: agentkit.v1.Request.file_delete:type_name -> agentkit.v1.FileDeleteRequest
-	28, // 14: agentkit.v1.Request.file_move:type_name -> agentkit.v1.FileMoveRequest
-	30, // 15: agentkit.v1.Request.file_copy:type_name -> agentkit.v1.FileCopyRequest
-	32, // 16: agentkit.v1.Request.file_open_read:type_name -> agentkit.v1.FileOpenReadRequest
-	35, // 17: agentkit.v1.Request.file_pull:type_name -> agentkit.v1.FilePullRequest
-	33, // 18: agentkit.v1.Request.file_open_write:type_name -> agentkit.v1.FileOpenWriteRequest
-	36, // 19: agentkit.v1.Request.file_close:type_name -> agentkit.v1.FileCloseRequest
+	10, // 5: agentkit.v1.Request.exec:type_name -> agentkit.v1.ExecRequest
+	12, // 6: agentkit.v1.Request.job_list:type_name -> agentkit.v1.JobListRequest
+	14, // 7: agentkit.v1.Request.job_get:type_name -> agentkit.v1.JobGetRequest
+	17, // 8: agentkit.v1.Request.job_kill:type_name -> agentkit.v1.JobKillRequest
+	18, // 9: agentkit.v1.Request.file_stat:type_name -> agentkit.v1.FileStatRequest
+	20, // 10: agentkit.v1.Request.file_list:type_name -> agentkit.v1.FileListRequest
+	23, // 11: agentkit.v1.Request.file_read:type_name -> agentkit.v1.FileReadRequest
+	25, // 12: agentkit.v1.Request.file_write:type_name -> agentkit.v1.FileWriteRequest
+	27, // 13: agentkit.v1.Request.file_delete:type_name -> agentkit.v1.FileDeleteRequest
+	29, // 14: agentkit.v1.Request.file_move:type_name -> agentkit.v1.FileMoveRequest
+	31, // 15: agentkit.v1.Request.file_copy:type_name -> agentkit.v1.FileCopyRequest
+	33, // 16: agentkit.v1.Request.file_open_read:type_name -> agentkit.v1.FileOpenReadRequest
+	36, // 17: agentkit.v1.Request.file_pull:type_name -> agentkit.v1.FilePullRequest
+	34, // 18: agentkit.v1.Request.file_open_write:type_name -> agentkit.v1.FileOpenWriteRequest
+	37, // 19: agentkit.v1.Request.file_close:type_name -> agentkit.v1.FileCloseRequest
 	4,  // 20: agentkit.v1.Reply.error:type_name -> agentkit.v1.Error
 	6,  // 21: agentkit.v1.Reply.ping:type_name -> agentkit.v1.PingReply
 	8,  // 22: agentkit.v1.Reply.info:type_name -> agentkit.v1.InfoReply
-	10, // 23: agentkit.v1.Reply.exec:type_name -> agentkit.v1.ExecReply
-	12, // 24: agentkit.v1.Reply.job_list:type_name -> agentkit.v1.JobListReply
-	14, // 25: agentkit.v1.Reply.job_get:type_name -> agentkit.v1.JobReply
-	18, // 26: agentkit.v1.Reply.file_stat:type_name -> agentkit.v1.FileStatReply
-	20, // 27: agentkit.v1.Reply.file_list:type_name -> agentkit.v1.FileListReply
-	23, // 28: agentkit.v1.Reply.file_read:type_name -> agentkit.v1.FileReadReply
-	25, // 29: agentkit.v1.Reply.file_write:type_name -> agentkit.v1.FileWriteReply
-	27, // 30: agentkit.v1.Reply.file_delete:type_name -> agentkit.v1.FileDeleteReply
-	29, // 31: agentkit.v1.Reply.file_move:type_name -> agentkit.v1.FileMoveReply
-	31, // 32: agentkit.v1.Reply.file_copy:type_name -> agentkit.v1.FileCopyReply
-	34, // 33: agentkit.v1.Reply.file_open:type_name -> agentkit.v1.FileOpenReply
-	37, // 34: agentkit.v1.Reply.file_close:type_name -> agentkit.v1.FileCloseReply
-	15, // 35: agentkit.v1.JobListReply.jobs:type_name -> agentkit.v1.JobInfo
-	15, // 36: agentkit.v1.JobReply.job:type_name -> agentkit.v1.JobInfo
-	21, // 37: agentkit.v1.FileListReply.entries:type_name -> agentkit.v1.DirEntry
-	0,  // 38: agentkit.v1.FileOpenReply.mode:type_name -> agentkit.v1.StreamMode
-	39, // [39:39] is the sub-list for method output_type
-	39, // [39:39] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	11, // 23: agentkit.v1.Reply.exec:type_name -> agentkit.v1.ExecReply
+	13, // 24: agentkit.v1.Reply.job_list:type_name -> agentkit.v1.JobListReply
+	15, // 25: agentkit.v1.Reply.job_get:type_name -> agentkit.v1.JobReply
+	19, // 26: agentkit.v1.Reply.file_stat:type_name -> agentkit.v1.FileStatReply
+	21, // 27: agentkit.v1.Reply.file_list:type_name -> agentkit.v1.FileListReply
+	24, // 28: agentkit.v1.Reply.file_read:type_name -> agentkit.v1.FileReadReply
+	26, // 29: agentkit.v1.Reply.file_write:type_name -> agentkit.v1.FileWriteReply
+	28, // 30: agentkit.v1.Reply.file_delete:type_name -> agentkit.v1.FileDeleteReply
+	30, // 31: agentkit.v1.Reply.file_move:type_name -> agentkit.v1.FileMoveReply
+	32, // 32: agentkit.v1.Reply.file_copy:type_name -> agentkit.v1.FileCopyReply
+	35, // 33: agentkit.v1.Reply.file_open:type_name -> agentkit.v1.FileOpenReply
+	38, // 34: agentkit.v1.Reply.file_close:type_name -> agentkit.v1.FileCloseReply
+	9,  // 35: agentkit.v1.InfoReply.interpreters:type_name -> agentkit.v1.Interpreter
+	16, // 36: agentkit.v1.JobListReply.jobs:type_name -> agentkit.v1.JobInfo
+	16, // 37: agentkit.v1.JobReply.job:type_name -> agentkit.v1.JobInfo
+	22, // 38: agentkit.v1.FileListReply.entries:type_name -> agentkit.v1.DirEntry
+	0,  // 39: agentkit.v1.FileOpenReply.mode:type_name -> agentkit.v1.StreamMode
+	40, // [40:40] is the sub-list for method output_type
+	40, // [40:40] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_protocol_agentkit_proto_init() }
@@ -3155,7 +3279,7 @@ func file_protocol_agentkit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_protocol_agentkit_proto_rawDesc), len(file_protocol_agentkit_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   38,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
