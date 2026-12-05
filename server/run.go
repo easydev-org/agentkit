@@ -11,6 +11,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"time"
@@ -30,6 +31,11 @@ type RunOptions struct {
 	MaxBackoff time.Duration
 	// Logf receives lifecycle messages; nil => log.Printf. Pass a no-op to silence it.
 	Logf func(format string, args ...any)
+	// MaxDowntime, if > 0, makes Run EXIT when the agent has been unable to stay connected for this
+	// long (cumulative time since the last healthy session, not counting a healthy session). It is the
+	// "the host is gone" fallback: when the orchestrator that hosts the relay dies, the agent stops
+	// reconnecting forever and exits, so its job ends. 0 => reconnect forever (the old behaviour).
+	MaxDowntime time.Duration
 }
 
 func (o *RunOptions) fill() {
@@ -55,18 +61,27 @@ func (o *RunOptions) fill() {
 func (a *Agent) Run(ctx context.Context, dial Dialer, opts RunOptions) error {
 	opts.fill()
 	backoff := opts.MinBackoff
+	// downSince is when the LAST healthy session ended; zero while healthy. When MaxDowntime is set and
+	// the gap since the last healthy session exceeds it, Run gives up and returns.
+	var downSince time.Time
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
+		if opts.MaxDowntime > 0 && !downSince.IsZero() && time.Since(downSince) > opts.MaxDowntime {
+			return fmt.Errorf("agentkit: no host for %s (MaxDowntime), giving up", opts.MaxDowntime)
+		}
 		dctx, cancel := context.WithTimeout(ctx, opts.DialTimeout)
 		rw, err := dial(dctx)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if downSince.IsZero() {
+				downSince = time.Now()
 			}
 			opts.Logf("agentkit: dial failed: %v (retrying in %s)", err, backoff)
 			if !sleep(ctx, backoff) {
@@ -77,11 +92,15 @@ func (a *Agent) Run(ctx context.Context, dial Dialer, opts RunOptions) error {
 		}
 
 		backoff = opts.MinBackoff // a successful connect resets the backoff
+		downSince = time.Time{}   // a healthy session clears the downtime clock
 		opts.Logf("agentkit: connected; serving")
 		err = a.Serve(wire.NewConn(rw))
 		closeIfCloser(rw)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if downSince.IsZero() {
+			downSince = time.Now()
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			opts.Logf("agentkit: session ended: %v (reconnecting)", err)
