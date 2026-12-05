@@ -151,3 +151,27 @@ func TestRunReconnectsAndKeepsJobs(t *testing.T) {
 		t.Fatalf("output = %q", j.Output)
 	}
 }
+
+// TestJobIDsAreUniqueAcrossConnections proves a job id never repeats even when each connection is a
+// fresh client (the ghactrl case: one CLI process per command). A per-frame id would collide on "j2".
+func TestJobIDsAreUniqueAcrossConnections(t *testing.T) {
+	ln := listen(t)
+	ag := New(Options{Token: "t", Root: t.TempDir()})
+	go serveLoop(ag, ln)
+	defer ln.Close()
+
+	seen := map[string]bool{}
+	for i := 0; i < 5; i++ {
+		c := dial(t, ln.Addr().String(), "t") // a NEW connection each time
+		ctx := context.Background()
+		id, err := c.Start(ctx, "echo once")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[id] {
+			t.Fatalf("job id %q reused across connections", id)
+		}
+		seen[id] = true
+		c.Close()
+	}
+}

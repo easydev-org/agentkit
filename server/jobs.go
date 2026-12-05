@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	agentkitpb "github.com/easydev-org/agentkit/protocol/gen"
@@ -116,7 +117,7 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 	}
 
 	j := &job{
-		id: idString(id), name: b.GetName(), command: command,
+		id: a.nextJobID(), name: b.GetName(), command: command,
 		pid: cmd.Process.Pid, started: time.Now(), path: f.Name(), scriptPath: scriptPath,
 		state: "running", done: make(chan struct{}), cap: cw,
 	}
@@ -254,7 +255,12 @@ func (j *job) kill() {
 	killGroup(pid)
 }
 
-func idString(id uint64) string { return "j" + strconv.FormatUint(id, 36) }
+// nextJobID returns an id unique across the WHOLE agent process (not per connection), so a job keeps
+// its identity across reconnects and two connections can never collide on "j2".
+func (a *Agent) nextJobID() string {
+	n := atomic.AddUint64(&a.jobSeq, 1)
+	return "j" + strconv.FormatUint(n, 10)
+}
 
 func exitCode(err error) int {
 	if err == nil {

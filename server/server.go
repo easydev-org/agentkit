@@ -57,6 +57,7 @@ type Agent struct {
 
 	mu      sync.Mutex
 	jobs    map[string]*job
+	jobSeq  uint64 // global, monotonic job-id counter
 	streams map[uint32]*stream
 	nextID  uint32
 }
