@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,9 +62,9 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 		return errFrame(id, "bad_body", "`exec` takes only one of `shell`, `argv`, `script`")
 	}
 
-	var cmd *exec.Cmd
 	var command string
 	var scriptPath string // when a script was written, remove it when the job ends
+	var argv []string
 	switch {
 	case b.GetScript() != "":
 		// A whole program: write it with the interpreter's extension, then run it.
@@ -75,21 +76,26 @@ func (a *Agent) opExec(id uint64, b *agentkitpb.ExecRequest) *agentkitpb.Frame {
 			return errFrame(id, "no_interpreter", err.Error())
 		}
 		scriptPath = p
-		argv := scriptCommand(p, b.GetLang(), b.GetArgs())
+		argv = scriptCommand(p, b.GetLang(), b.GetArgs())
 		if argv == nil {
 			os.Remove(p)
 			return errFrame(id, "no_interpreter", "language is not available: "+b.GetLang())
 		}
-		cmd = exec.Command(argv[0], argv[1:]...)
 		command = b.GetLang() + " " + filepath.Base(p)
 	case len(b.GetArgv()) > 0:
-		cmd = exec.Command(b.GetArgv()[0], b.GetArgv()[1:]...)
+		argv = append([]string{}, b.GetArgv()...)
 		command = strings.Join(b.GetArgv(), " ")
 	default:
-		argv := append(shellPrefix(), b.GetShell())
-		cmd = exec.Command(argv[0], argv[1:]...)
+		argv = append(shellPrefix(), b.GetShell())
 		command = b.GetShell()
 	}
+	// sudo: run the WHOLE job as root (wrap in `sudo -E` so the caller's env, incl PATH, is preserved).
+	// Unix only; on Windows the runner user already has the rights local work needs.
+	if b.GetSudo() && runtime.GOOS != "windows" {
+		argv = append([]string{"sudo", "-E"}, argv...)
+		command = "sudo " + command
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	if b.GetCwd() != "" {
 		cmd.Dir = a.resolve(b.GetCwd())
 	}

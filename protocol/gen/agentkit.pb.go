@@ -1553,7 +1553,11 @@ type ExecRequest struct {
 	Args      []string               `protobuf:"bytes,8,rep,name=args,proto3" json:"args,omitempty"`     // extra command-line arguments (script jobs)
 	// Extra environment as "K=V", ADDED to the agent's own environment (PATH and the rest are kept).
 	// A later entry for the same key wins. Not a replacement: dropping PATH breaks child processes.
-	Env           []string `protobuf:"bytes,9,rep,name=env,proto3" json:"env,omitempty"`
+	Env []string `protobuf:"bytes,9,rep,name=env,proto3" json:"env,omitempty"`
+	// Run this job as ROOT on the runner (wrap the command in `sudo -E`, preserving the environment).
+	// Needed by steps that read root-owned files, chroot, mkfs, or touch /dev/kvm. On Windows this is a
+	// no-op (the runner user is already elevated for local work).
+	Sudo          bool `protobuf:"varint,10,opt,name=sudo,proto3" json:"sudo,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1649,6 +1653,13 @@ func (x *ExecRequest) GetEnv() []string {
 		return x.Env
 	}
 	return nil
+}
+
+func (x *ExecRequest) GetSudo() bool {
+	if x != nil {
+		return x.Sudo
+	}
+	return false
 }
 
 // ExecReply is returned IMMEDIATELY — the job keeps running.
@@ -3403,7 +3414,7 @@ const file_protocol_agentkit_proto_rawDesc = "" +
 	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x16\n" +
 	"\x06prefix\x18\x03 \x01(\rR\x06prefix\x12\x14\n" +
-	"\x05scope\x18\x04 \x01(\tR\x05scope\"\xce\x01\n" +
+	"\x05scope\x18\x04 \x01(\tR\x05scope\"\xe2\x01\n" +
 	"\vExecRequest\x12\x14\n" +
 	"\x05shell\x18\x01 \x01(\tR\x05shell\x12\x12\n" +
 	"\x04argv\x18\x02 \x03(\tR\x04argv\x12\x10\n" +
@@ -3414,7 +3425,9 @@ const file_protocol_agentkit_proto_rawDesc = "" +
 	"\x06script\x18\x06 \x01(\tR\x06script\x12\x12\n" +
 	"\x04lang\x18\a \x01(\tR\x04lang\x12\x12\n" +
 	"\x04args\x18\b \x03(\tR\x04args\x12\x10\n" +
-	"\x03env\x18\t \x03(\tR\x03env\"4\n" +
+	"\x03env\x18\t \x03(\tR\x03env\x12\x12\n" +
+	"\x04sudo\x18\n" +
+	" \x01(\bR\x04sudo\"4\n" +
 	"\tExecReply\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x10\n" +
 	"\x03pid\x18\x02 \x01(\x03R\x03pid\"\x10\n" +
