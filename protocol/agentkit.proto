@@ -174,10 +174,6 @@ message ExecRequest {
   // Extra environment as "K=V", ADDED to the agent's own environment (PATH and the rest are kept).
   // A later entry for the same key wins. Not a replacement: dropping PATH breaks child processes.
   repeated string env        = 9;
-  // Run this job as ROOT on the runner (wrap the command in `sudo -E`, preserving the environment).
-  // Needed by steps that read root-owned files, chroot, mkfs, or touch /dev/kvm. On Windows this is a
-  // no-op (the runner user is already elevated for local work).
-  bool            sudo       = 10;
 }
 
 // ExecReply is returned IMMEDIATELY — the job keeps running.
