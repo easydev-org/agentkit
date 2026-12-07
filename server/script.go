@@ -37,6 +37,7 @@ var scriptLangs = []interpSpec{
 	{"sh", []string{"sh"}, ".sh"},
 	{"pwsh", []string{"pwsh"}, ".ps1"},                               // PowerShell 7 (cross-platform)
 	{"powershell", []string{"powershell", "powershell.exe"}, ".ps1"}, // Windows PowerShell
+	{"cmd", []string{"cmd"}, ".bat"},                                 // Windows cmd.exe (a .bat script)
 	{"ruby", []string{"ruby"}, ".rb"},
 	{"perl", []string{"perl"}, ".pl"},
 	{"php", []string{"php"}, ".php"},
@@ -76,6 +77,10 @@ func probeInterpreters() []resolved {
 func lookupInterpreter(lang string) (resolved, bool) {
 	probeInterpreters()
 	r, ok := probeByID[normalizeLang(lang)]
+	// cmd.exe is Windows-only; never report it elsewhere even if a stray "cmd" is on PATH.
+	if ok && r.spec.lang == "cmd" && runtime.GOOS != "windows" {
+		return resolved{}, false
+	}
 	return r, ok
 }
 
@@ -103,6 +108,9 @@ func interpretInfo() []*agentkitpb.Interpreter {
 	out := make([]*agentkitpb.Interpreter, 0, len(scriptLangs))
 	probeInterpreters()
 	for _, sp := range scriptLangs {
+		if sp.lang == "cmd" && runtime.GOOS != "windows" {
+			continue
+		}
 		r, ok := probeByID[sp.lang]
 		it := &agentkitpb.Interpreter{Lang: sp.lang, Available: ok}
 		if ok {
@@ -204,6 +212,10 @@ func scriptCommand(scriptPath, lang string, extra []string) []string {
 	base := strings.ToLower(filepath.Base(r.exe))
 	if strings.HasPrefix(base, "pwsh") || strings.HasPrefix(base, "powershell") {
 		argv = append(argv, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File")
+	}
+	if strings.HasPrefix(base, "cmd") {
+		// cmd.exe runs a batch FILE via: cmd /d /s /c "<file>"
+		argv = append(argv, "/d", "/s", "/c")
 	}
 	argv = append(argv, scriptPath)
 	argv = append(argv, extra...)
