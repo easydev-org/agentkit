@@ -1,44 +1,30 @@
 name: ci
 
+# agentkit's CI is an easy-action-engine PLAN (ci.ts), not hand-written YAML steps. This workflow just
+# gives it a runner + Go/Node and runs the plan HERE (EAE_LOCAL=1): vet, race tests, the TCP example, and
+# a 6-platform cross-compile. Edit ci.ts to change WHAT runs — this file stays stable.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  ci:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: vet
-        run: go vet ./...
-      - name: test (with the race detector)
-        run: go test -race ./...
-      - name: example (real TCP loopback)
-        run: go run ./examples/tcp
-
-  cross:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - { os: linux,   arch: amd64 }
-          - { os: linux,   arch: arm64 }
-          - { os: windows, arch: amd64 }
-          - { os: windows, arch: arm64 }
-          - { os: darwin,  arch: amd64 }
-          - { os: darwin,  arch: arm64 }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: build ${{ matrix.os }}/${{ matrix.arch }}
+        with: { go-version: 'stable' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: install engine + tsx
+        run: |
+          npm install --silent --no-save easy-action-engine@github:easydev-org/easy-action-engine tsx >/dev/null 2>&1
+      - name: run the plan (ci.ts) on this runner
         env:
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.os }}
-          GOARCH: ${{ matrix.arch }}
-        run: go build ./...
+          EAE_LOCAL: "1"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx tsx ci.ts

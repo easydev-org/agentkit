@@ -1,0 +1,8 @@
+{
+  "name": "agentkit",
+  "private": true,
+  "type": "module",
+  "description": "agentkit CI is an easy-action-engine plan (ci.ts).",
+  "dependencies": { "easy-action-engine": "github:easydev-org/easy-action-engine" },
+  "devDependencies": { "tsx": "^4.19.0", "typescript": "^5.6.0" }
+}
